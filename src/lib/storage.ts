@@ -1,0 +1,213 @@
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { AppSettings, BenchmarkSummary, LLMProviderId, RepairSession } from '../types';
+import { DEFAULT_QUBO_PARAMETERS } from './qubo';
+import { DEFAULT_SCORING_WEIGHTS } from './ranking';
+
+const HISTORY_KEY = 'apr_repair_history_v1';
+const SETTINGS_KEY = 'apr_settings_v1';
+const BENCHMARK_KEY = 'apr_benchmark_summary_v1';
+const SESSION_API_KEYS_KEY = 'apr_session_api_keys_v1';
+
+export function getDefaultSettings(): AppSettings {
+  return {
+    provider: 'groq',
+    model: 'llama-3.3-70b-versatile',
+    customBaseUrl: '',
+    scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
+    quboParams: { ...DEFAULT_QUBO_PARAMETERS },
+    workerTimeoutMs: 4000,
+    supabaseUrl: import.meta.env.VITE_SUPABASE_URL || '',
+    supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY || '',
+  };
+}
+
+export function loadSettings(): AppSettings {
+  const defaults = getDefaultSettings();
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...defaults,
+      ...parsed,
+      scoringWeights: { ...defaults.scoringWeights, ...(parsed.scoringWeights ?? {}) },
+      quboParams: { ...defaults.quboParams, ...(parsed.quboParams ?? {}) },
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveSettings(settings: AppSettings): void {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+/**
+ * User-entered free-tier API keys are kept strictly in sessionStorage (cleared on tab close)
+ * unless explicitly updated by the user, and are never stored in RepairSession history.
+ */
+export function loadUserApiKeys(): Partial<Record<LLMProviderId, string>> {
+  try {
+    const raw = sessionStorage.getItem(SESSION_API_KEYS_KEY);
+    return raw ? (JSON.parse(raw) as Partial<Record<LLMProviderId, string>>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveUserApiKey(provider: LLMProviderId, apiKey: string): void {
+  const current = loadUserApiKeys();
+  if (apiKey.trim()) {
+    current[provider] = apiKey.trim();
+  } else {
+    delete current[provider];
+  }
+  sessionStorage.setItem(SESSION_API_KEYS_KEY, JSON.stringify(current));
+}
+
+export function clearUserApiKeys(): void {
+  sessionStorage.removeItem(SESSION_API_KEYS_KEY);
+}
+
+function getSupabaseClient(settings: AppSettings): SupabaseClient | null {
+  if (!settings.supabaseUrl.trim() || !settings.supabaseAnonKey.trim()) {
+    return null;
+  }
+  try {
+    return createClient(settings.supabaseUrl.trim(), settings.supabaseAnonKey.trim());
+  } catch {
+    return null;
+  }
+}
+
+export function isSupabaseConfigured(settings: AppSettings): boolean {
+  return Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim());
+}
+
+export function loadLocalHistory(): RepairSession[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as RepairSession[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function loadRepairHistory(settings: AppSettings): Promise<{
+  sessions: RepairSession[];
+  backend: 'localStorage' | 'supabase';
+  syncWarning?: string;
+}> {
+  const local = loadLocalHistory();
+  const sb = getSupabaseClient(settings);
+  if (!sb) {
+    return { sessions: local, backend: 'localStorage' };
+  }
+
+  try {
+    const { data, error } = await sb
+      .from('repair_sessions')
+      .select('id, created_at, payload')
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      return {
+        sessions: local,
+        backend: 'localStorage',
+        syncWarning: `Supabase query failed (${error.message}); using localStorage.`,
+      };
+    }
+
+    const remoteSessions = (data ?? [])
+      .map((row) => row.payload as RepairSession)
+      .filter(Boolean);
+    return { sessions: remoteSessions.length ? remoteSessions : local, backend: 'supabase' };
+  } catch (err) {
+    return {
+      sessions: local,
+      backend: 'localStorage',
+      syncWarning: `Supabase unreachable (${err instanceof Error ? err.message : 'network error'}); using localStorage.`,
+    };
+  }
+}
+
+export async function saveRepairSession(
+  session: RepairSession,
+  settings: AppSettings
+): Promise<{ backend: 'localStorage' | 'supabase'; warning?: string }> {
+  const local = loadLocalHistory().filter((s) => s.id !== session.id);
+  const updated = [{ ...session, storageBackend: 'localStorage' as const }, ...local].slice(0, 50);
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+
+  const sb = getSupabaseClient(settings);
+  if (!sb) {
+    return { backend: 'localStorage' };
+  }
+
+  try {
+    const { error } = await sb.from('repair_sessions').upsert({
+      id: session.id,
+      created_at: session.createdAt,
+      title: session.title,
+      payload: { ...session, storageBackend: 'supabase' },
+    });
+    if (error) {
+      return {
+        backend: 'localStorage',
+        warning: `Saved locally; Supabase sync failed (${error.message}).`,
+      };
+    }
+    return { backend: 'supabase' };
+  } catch {
+    return {
+      backend: 'localStorage',
+      warning: 'Saved locally; Supabase network sync unavailable.',
+    };
+  }
+}
+
+export async function deleteRepairSession(
+  id: string,
+  settings: AppSettings
+): Promise<RepairSession[]> {
+  const remaining = loadLocalHistory().filter((s) => s.id !== id);
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(remaining));
+
+  const sb = getSupabaseClient(settings);
+  if (sb) {
+    try {
+      await sb.from('repair_sessions').delete().eq('id', id);
+    } catch {
+      // Ignore remote cleanup error
+    }
+  }
+  return remaining;
+}
+
+export async function clearAllRepairHistory(settings: AppSettings): Promise<void> {
+  localStorage.removeItem(HISTORY_KEY);
+  const sb = getSupabaseClient(settings);
+  if (sb) {
+    try {
+      await sb.from('repair_sessions').delete().neq('id', '');
+    } catch {
+      // Ignore remote cleanup error
+    }
+  }
+}
+
+export function loadBenchmarkSummary(): BenchmarkSummary | null {
+  try {
+    const raw = localStorage.getItem(BENCHMARK_KEY);
+    return raw ? (JSON.parse(raw) as BenchmarkSummary) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveBenchmarkSummary(summary: BenchmarkSummary): void {
+  localStorage.setItem(BENCHMARK_KEY, JSON.stringify(summary));
+}

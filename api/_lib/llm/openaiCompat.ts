@@ -67,52 +67,62 @@ export class OpenAICompatAdapter implements LLMAdapter {
       headers.Authorization = `Bearer ${apiKey}`;
     }
 
-    const payload: Record<string, unknown> = {
-      model,
-      temperature: 0.35,
-      max_tokens: 4096,
-      messages: [
-        { role: 'system', content: buildRepairSystemPrompt(requestedCount) },
-        { role: 'user', content: buildRepairUserPrompt(request, requestedCount) },
-      ],
+    const sendRequest = async (useJsonFormat: boolean): Promise<Response> => {
+      const payload: Record<string, unknown> = {
+        model,
+        temperature: 0.35,
+        max_tokens: 4096,
+        messages: [
+          { role: 'system', content: buildRepairSystemPrompt(requestedCount) },
+          { role: 'user', content: buildRepairUserPrompt(request, requestedCount) },
+        ],
+      };
+
+      if (useJsonFormat) {
+        payload.response_format = { type: 'json_object' };
+      }
+
+      const timeoutMs = this.cfg.timeoutMs ?? 45_000;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        return await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          throw new LLMProviderError(
+            `${this.cfg.displayName} request timed out after ${timeoutMs / 1000}s.`,
+            'TIMEOUT',
+            504
+          );
+        }
+        const msg = sanitizeSecretFromText(
+          err instanceof Error ? err.message : 'Network failure',
+          [apiKey]
+        );
+        throw new LLMProviderError(
+          `Network error contacting ${this.cfg.displayName}: ${msg}`,
+          'NETWORK_ERROR',
+          502
+        );
+      } finally {
+        clearTimeout(timer);
+      }
     };
 
-    if (this.cfg.supportsJsonObjectFormat) {
-      payload.response_format = { type: 'json_object' };
-    }
+    let response = await sendRequest(this.cfg.supportsJsonObjectFormat);
 
-    const timeoutMs = this.cfg.timeoutMs ?? 45_000;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-    let response: Response;
-    try {
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-    } catch (err) {
-      clearTimeout(timer);
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw new LLMProviderError(
-          `${this.cfg.displayName} request timed out after ${timeoutMs / 1000}s.`,
-          'TIMEOUT',
-          504
-        );
+    // Some models reject response_format: { type: 'json_object' } with HTTP 400; retry once without it.
+    if (response.status === 400 && this.cfg.supportsJsonObjectFormat) {
+      const preview = await response.clone().text().catch(() => '');
+      if (/response_format|json_object|json_validate/i.test(preview)) {
+        response = await sendRequest(false);
       }
-      const msg = sanitizeSecretFromText(
-        err instanceof Error ? err.message : 'Network failure',
-        [apiKey]
-      );
-      throw new LLMProviderError(
-        `Network error contacting ${this.cfg.displayName}: ${msg}`,
-        'NETWORK_ERROR',
-        502
-      );
-    } finally {
-      clearTimeout(timer);
     }
 
     if (response.status === 429) {

@@ -69,6 +69,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
   );
   const [selectedProvider, setSelectedProvider] = useState<LLMProviderId>(settings.provider);
   const [selectedModel, setSelectedModel] = useState<string>(settings.model);
+  const [customModelMode, setCustomModelMode] = useState(false);
 
   const [preAnalysis, setPreAnalysis] = useState<BugAnalysisResult | null>(null);
   const [analyzingOnly, setAnalyzingOnly] = useState(false);
@@ -81,6 +82,13 @@ export const NewRepair: React.FC<NewRepairProps> = ({
   const [showDiff, setShowDiff] = useState(true);
 
   const activeProviderMeta = providers.find((p) => p.id === selectedProvider);
+  const effectiveModel =
+    customModelMode ||
+    !activeProviderMeta ||
+    activeProviderMeta.models.some((m) => m.id === selectedModel)
+      ? selectedModel
+      : activeProviderMeta.defaultModel;
+
   const hasKeyAvailable =
     !activeProviderMeta?.requiresKey ||
     Boolean(activeProviderMeta?.serverKeyConfigured) ||
@@ -88,6 +96,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
 
   const handleProviderChange = (provId: LLMProviderId) => {
     setSelectedProvider(provId);
+    setCustomModelMode(false);
     const meta = providers.find((p) => p.id === provId);
     if (meta?.defaultModel) {
       setSelectedModel(meta.defaultModel);
@@ -160,7 +169,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
         errorMessage,
         testCases,
         provider: selectedProvider,
-        model: selectedModel,
+        model: effectiveModel,
         userApiKey: userApiKeys[selectedProvider],
         settings,
         onProgress: setProgress,
@@ -280,8 +289,15 @@ export const NewRepair: React.FC<NewRepairProps> = ({
           <div>
             <label className="block text-xs font-medium text-slate-700">Model</label>
             <select
-              value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
+              value={customModelMode ? '__custom__' : effectiveModel}
+              onChange={(e) => {
+                if (e.target.value === '__custom__') {
+                  setCustomModelMode(true);
+                } else {
+                  setCustomModelMode(false);
+                  setSelectedModel(e.target.value);
+                }
+              }}
               className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
             >
               {(activeProviderMeta?.models ?? []).map((m) => (
@@ -289,7 +305,17 @@ export const NewRepair: React.FC<NewRepairProps> = ({
                   {m.label}
                 </option>
               ))}
+              <option value="__custom__">Custom Model ID...</option>
             </select>
+            {customModelMode && (
+              <input
+                type="text"
+                value={selectedModel}
+                onChange={(e) => setSelectedModel(e.target.value)}
+                placeholder="Enter exact provider model ID"
+                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+              />
+            )}
           </div>
         </div>
 

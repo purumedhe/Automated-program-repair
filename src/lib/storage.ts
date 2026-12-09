@@ -11,7 +11,7 @@ const SESSION_API_KEYS_KEY = 'apr_session_api_keys_v1';
 export function getDefaultSettings(): AppSettings {
   return {
     provider: 'groq',
-    model: 'llama-3.3-70b-versatile',
+    model: 'openai/gpt-oss-120b',
     customBaseUrl: '',
     scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
     quboParams: { ...DEFAULT_QUBO_PARAMETERS },
@@ -21,15 +21,27 @@ export function getDefaultSettings(): AppSettings {
   };
 }
 
+const DEPRECATED_MODEL_MAP: Record<string, string> = {
+  'llama-3.3-70b-versatile': 'openai/gpt-oss-120b',
+  'llama-3.1-8b-instant': 'openai/gpt-oss-20b',
+  'qwen/qwen3-32b': 'qwen/qwen3.8-27b',
+  'qwen/qwen3-coder:free': 'openrouter/free',
+  'meta-llama/llama-3.3-70b-instruct:free': 'openrouter/free',
+  'mistralai/devstral-2512:free': 'openrouter/free',
+};
+
 export function loadSettings(): AppSettings {
   const defaults = getDefaultSettings();
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const rawModel = parsed.model || defaults.model;
+    const migratedModel = DEPRECATED_MODEL_MAP[rawModel] || rawModel;
     return {
       ...defaults,
       ...parsed,
+      model: migratedModel,
       scoringWeights: { ...defaults.scoringWeights, ...(parsed.scoringWeights ?? {}) },
       quboParams: { ...defaults.quboParams, ...(parsed.quboParams ?? {}) },
     };

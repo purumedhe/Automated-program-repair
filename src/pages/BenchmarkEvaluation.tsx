@@ -14,6 +14,7 @@ import quixbugsRaw from '../data/quixbugs.json';
 import type {
   AppRoute,
   AppSettings,
+  AuthUser,
   BenchmarkProgramResult,
   BenchmarkSummary,
   LLMProviderId,
@@ -43,6 +44,7 @@ interface BenchmarkEvaluationProps {
   settings: AppSettings;
   providers: ProviderMetadata[];
   userApiKeys: Partial<Record<LLMProviderId, string>>;
+  authUser: AuthUser | null;
   benchmarkSummary: BenchmarkSummary | null;
   onSummaryUpdated: (summary: BenchmarkSummary) => void;
   onLoadIntoRepair: (draft: {
@@ -58,6 +60,7 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
   settings,
   providers,
   userApiKeys,
+  authUser,
   benchmarkSummary,
   onSummaryUpdated,
   onLoadIntoRepair,
@@ -182,6 +185,7 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
           model: settings.model,
           userApiKey: userApiKeys[settings.provider],
           settings,
+          authUser,
         });
 
         const wCand = session.candidates.find(

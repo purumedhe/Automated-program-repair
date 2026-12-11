@@ -15,6 +15,7 @@
     "@codemirror/lang-python": "^6.2.1",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
+    "@neondatabase/serverless": "^1.2.2",
     "@supabase/supabase-js": "^2.120.0",
     "@uiw/react-codemirror": "^4.25.14",
     "diff": "^9.0.0",

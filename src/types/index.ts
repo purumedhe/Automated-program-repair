@@ -226,6 +226,11 @@ export interface EvaluatedCandidate extends RawCandidatePatch {
   explanationDetails: CandidateExplanation;
 }
 
+export interface AuthUser {
+  id: string;
+  username: string;
+}
+
 export interface RepairSession {
   id: string;
   createdAt: string;
@@ -248,7 +253,7 @@ export interface RepairSession {
   finalStatus: 'REPAIR_FOUND' | 'NO_RELIABLE_REPAIR';
   finalExplanation: string;
   remainingWarnings: string[];
-  storageBackend: 'localStorage' | 'supabase';
+  storageBackend: 'localStorage' | 'supabase' | 'neon';
 }
 
 export interface QuixBugsProblem {

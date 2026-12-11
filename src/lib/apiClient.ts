@@ -1,4 +1,11 @@
-import type { BugAnalysisResult, LLMProviderId, ProviderMetadata, RawCandidatePatch } from '../types';
+import type {
+  AuthUser,
+  BugAnalysisResult,
+  LLMProviderId,
+  ProviderMetadata,
+  RawCandidatePatch,
+  RepairSession,
+} from '../types';
 
 export interface RepairApiResponse {
   provider: LLMProviderId;
@@ -44,6 +51,102 @@ export async function fetchApiHealth(): Promise<{ status: string; timestamp: str
     throw new ApiClientError('API health check failed.', res.status, 'PROVIDER_UNAVAILABLE');
   }
   return (await res.json()) as { status: string; timestamp: string };
+}
+
+export async function fetchAuthState(): Promise<{
+  authenticated: boolean;
+  user: AuthUser | null;
+  dbConfigured: boolean;
+}> {
+  const res = await fetch('/api/auth', { method: 'GET', credentials: 'same-origin' });
+  if (!res.ok) {
+    return { authenticated: false, user: null, dbConfigured: false };
+  }
+  return (await res.json()) as {
+    authenticated: boolean;
+    user: AuthUser | null;
+    dbConfigured: boolean;
+  };
+}
+
+export async function registerUser(username: string, password: string): Promise<AuthUser> {
+  const res = await fetch('/api/auth', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'register', username, password }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { user?: AuthUser; error?: string };
+  if (!res.ok || !data.user) {
+    throw new ApiClientError(data.error || 'Registration failed.', res.status, 'AUTH_ERROR');
+  }
+  return data.user;
+}
+
+export async function loginUser(username: string, password: string): Promise<AuthUser> {
+  const res = await fetch('/api/auth', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'login', username, password }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { user?: AuthUser; error?: string };
+  if (!res.ok || !data.user) {
+    throw new ApiClientError(data.error || 'Invalid username or password.', res.status, 'AUTH_ERROR');
+  }
+  return data.user;
+}
+
+export async function logoutUser(): Promise<void> {
+  await fetch('/api/auth', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'logout' }),
+  }).catch(() => undefined);
+}
+
+export async function fetchNeonSessions(): Promise<RepairSession[]> {
+  const res = await fetch('/api/sessions', { method: 'GET', credentials: 'same-origin' });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiClientError(data.error || 'Failed to load sessions.', res.status, 'SESSION_ERROR');
+  }
+  const data = (await res.json()) as { sessions: RepairSession[] };
+  return Array.isArray(data.sessions) ? data.sessions : [];
+}
+
+export async function saveNeonSession(session: RepairSession): Promise<void> {
+  const res = await fetch('/api/sessions', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiClientError(data.error || 'Failed to save session to Neon.', res.status, 'SESSION_ERROR');
+  }
+}
+
+export async function deleteNeonSession(id: string): Promise<void> {
+  const res = await fetch(`/api/sessions?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    throw new ApiClientError('Failed to delete session.', res.status, 'SESSION_ERROR');
+  }
+}
+
+export async function clearAllNeonSessions(): Promise<void> {
+  const res = await fetch('/api/sessions?all=true', {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  if (!res.ok) {
+    throw new ApiClientError('Failed to clear sessions.', res.status, 'SESSION_ERROR');
+  }
 }
 
 export async function requestCandidatePatches(params: {

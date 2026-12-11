@@ -2,12 +2,14 @@ import React, { useEffect, useState } from 'react';
 import type {
   AppRoute,
   AppSettings,
+  AuthUser,
   BenchmarkSummary,
   LLMProviderId,
   ProviderMetadata,
   RepairSession,
 } from './types';
 import { Layout } from './components/Layout';
+import { AuthPage } from './pages/AuthPage';
 import { Dashboard } from './pages/Dashboard';
 import { NewRepair } from './pages/NewRepair';
 import { CandidateAnalysis } from './pages/CandidateAnalysis';
@@ -16,7 +18,7 @@ import { BenchmarkEvaluation } from './pages/BenchmarkEvaluation';
 import { RepairHistory } from './pages/RepairHistory';
 import { SettingsPage } from './pages/SettingsPage';
 import { AboutPage } from './pages/AboutPage';
-import { fetchProviderCatalog } from './lib/apiClient';
+import { fetchAuthState, fetchProviderCatalog, logoutUser } from './lib/apiClient';
 import {
   clearAllRepairHistory,
   clearUserApiKeys,
@@ -143,9 +145,15 @@ export const App: React.FC = () => {
   const [userApiKeys, setUserApiKeys] = useState<Partial<Record<LLMProviderId, string>>>(() =>
     loadUserApiKeys()
   );
+  const [authReady, setAuthReady] = useState(false);
+  const [dbConfigured, setDbConfigured] = useState(false);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [showAuthScreen, setShowAuthScreen] = useState(false);
   const [sessions, setSessions] = useState<RepairSession[]>([]);
   const [activeSession, setActiveSession] = useState<RepairSession | null>(null);
-  const [storageBackend, setStorageBackend] = useState<'localStorage' | 'supabase'>('localStorage');
+  const [storageBackend, setStorageBackend] = useState<'localStorage' | 'supabase' | 'neon'>(
+    'localStorage'
+  );
   const [benchmarkSummary, setBenchmarkSummary] = useState<BenchmarkSummary | null>(() =>
     loadBenchmarkSummary()
   );
@@ -165,17 +173,28 @@ export const App: React.FC = () => {
       .catch(() => {
         // Keep fallback metadata if backend is unreachable
       });
+
+    fetchAuthState()
+      .then((state) => {
+        setDbConfigured(state.dbConfigured);
+        setAuthUser(state.user);
+        if (!state.authenticated && state.dbConfigured) {
+          setShowAuthScreen(true);
+        }
+      })
+      .finally(() => setAuthReady(true));
   }, []);
 
   useEffect(() => {
-    loadRepairHistory(settings).then((res) => {
+    if (!authReady) return;
+    loadRepairHistory(settings, authUser).then((res) => {
       setSessions(res.sessions);
       setStorageBackend(res.backend);
-      if (res.sessions.length > 0 && !activeSession) {
-        setActiveSession(res.sessions[0]);
-      }
+      setActiveSession((prev) =>
+        prev && res.sessions.some((s) => s.id === prev.id) ? prev : (res.sessions[0] ?? null)
+      );
     });
-  }, [settings]);
+  }, [settings, authUser, authReady]);
 
   const handleSessionCompleted = (session: RepairSession) => {
     setActiveSession(session);
@@ -198,7 +217,7 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteSession = async (id: string) => {
-    const remaining = await deleteRepairSession(id, settings);
+    const remaining = await deleteRepairSession(id, settings, authUser);
     setSessions(remaining);
     if (activeSession?.id === id) {
       setActiveSession(remaining[0] ?? null);
@@ -206,12 +225,46 @@ export const App: React.FC = () => {
   };
 
   const handleClearAllHistory = async () => {
-    await clearAllRepairHistory(settings);
+    await clearAllRepairHistory(settings, authUser);
     setSessions([]);
     setActiveSession(null);
   };
 
+  const handleAuthenticated = (user: AuthUser) => {
+    setSessions([]);
+    setActiveSession(null);
+    setAuthUser(user);
+    setShowAuthScreen(false);
+    setRoute('dashboard');
+  };
+
+  const handleLogout = async () => {
+    await logoutUser();
+    setAuthUser(null);
+    setSessions([]);
+    setActiveSession(null);
+    setShowAuthScreen(true);
+  };
+
   const sessionApiKeysCount = Object.values(userApiKeys).filter(Boolean).length;
+
+  if (!authReady) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-600">
+        Loading QRepair Lab...
+      </div>
+    );
+  }
+
+  if (showAuthScreen) {
+    return (
+      <AuthPage
+        dbConfigured={dbConfigured}
+        onAuthenticated={handleAuthenticated}
+        onContinueAsGuest={() => setShowAuthScreen(false)}
+      />
+    );
+  }
 
   return (
     <Layout
@@ -219,6 +272,9 @@ export const App: React.FC = () => {
       onNavigate={setRoute}
       activeSessionTitle={activeSession?.title}
       storageBackend={storageBackend}
+      authUser={authUser}
+      onLogout={handleLogout}
+      onOpenLogin={() => setShowAuthScreen(true)}
     >
       {route === 'dashboard' && (
         <Dashboard
@@ -237,6 +293,7 @@ export const App: React.FC = () => {
           settings={settings}
           providers={providers}
           userApiKeys={userApiKeys}
+          authUser={authUser}
           initialDraft={repairDraft}
           onSessionCompleted={handleSessionCompleted}
           onNavigate={setRoute}
@@ -256,6 +313,7 @@ export const App: React.FC = () => {
           settings={settings}
           providers={providers}
           userApiKeys={userApiKeys}
+          authUser={authUser}
           benchmarkSummary={benchmarkSummary}
           onSummaryUpdated={setBenchmarkSummary}
           onLoadIntoRepair={(draft) => setRepairDraft(draft)}
@@ -267,6 +325,7 @@ export const App: React.FC = () => {
         <RepairHistory
           sessions={sessions}
           storageBackend={storageBackend}
+          authUser={authUser}
           onOpenSession={(s) => setActiveSession(s)}
           onDeleteSession={handleDeleteSession}
           onClearAll={handleClearAllHistory}

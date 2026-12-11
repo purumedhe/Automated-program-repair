@@ -1,12 +1,28 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { AppSettings, BenchmarkSummary, LLMProviderId, RepairSession } from '../types';
+import type {
+  AppSettings,
+  AuthUser,
+  BenchmarkSummary,
+  LLMProviderId,
+  RepairSession,
+} from '../types';
+import {
+  clearAllNeonSessions,
+  deleteNeonSession,
+  fetchNeonSessions,
+  saveNeonSession,
+} from './apiClient';
 import { DEFAULT_QUBO_PARAMETERS } from './qubo';
 import { DEFAULT_SCORING_WEIGHTS } from './ranking';
 
-const HISTORY_KEY = 'apr_repair_history_v1';
+const HISTORY_KEY_PREFIX = 'apr_repair_history_v1';
 const SETTINGS_KEY = 'apr_settings_v1';
 const BENCHMARK_KEY = 'apr_benchmark_summary_v1';
 const SESSION_API_KEYS_KEY = 'apr_session_api_keys_v1';
+
+function getHistoryStorageKey(userId?: string | null): string {
+  return userId ? `${HISTORY_KEY_PREFIX}_user_${userId}` : HISTORY_KEY_PREFIX;
+}
 
 export function getDefaultSettings(): AppSettings {
   return {
@@ -96,9 +112,9 @@ export function isSupabaseConfigured(settings: AppSettings): boolean {
   return Boolean(settings.supabaseUrl.trim() && settings.supabaseAnonKey.trim());
 }
 
-export function loadLocalHistory(): RepairSession[] {
+export function loadLocalHistory(userId?: string | null): RepairSession[] {
   try {
-    const raw = localStorage.getItem(HISTORY_KEY);
+    const raw = localStorage.getItem(getHistoryStorageKey(userId));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as RepairSession[]) : [];
@@ -107,12 +123,29 @@ export function loadLocalHistory(): RepairSession[] {
   }
 }
 
-export async function loadRepairHistory(settings: AppSettings): Promise<{
+export async function loadRepairHistory(
+  settings: AppSettings,
+  authUser: AuthUser | null = null
+): Promise<{
   sessions: RepairSession[];
-  backend: 'localStorage' | 'supabase';
+  backend: 'localStorage' | 'supabase' | 'neon';
   syncWarning?: string;
 }> {
-  const local = loadLocalHistory();
+  if (authUser) {
+    try {
+      const remote = await fetchNeonSessions();
+      localStorage.setItem(getHistoryStorageKey(authUser.id), JSON.stringify(remote));
+      return { sessions: remote, backend: 'neon' };
+    } catch (err) {
+      return {
+        sessions: loadLocalHistory(authUser.id),
+        backend: 'localStorage',
+        syncWarning: `Neon fetch failed (${err instanceof Error ? err.message : 'error'}); showing cached history.`,
+      };
+    }
+  }
+
+  const local = loadLocalHistory(null);
   const sb = getSupabaseClient(settings);
   if (!sb) {
     return { sessions: local, backend: 'localStorage' };
@@ -148,11 +181,25 @@ export async function loadRepairHistory(settings: AppSettings): Promise<{
 
 export async function saveRepairSession(
   session: RepairSession,
-  settings: AppSettings
-): Promise<{ backend: 'localStorage' | 'supabase'; warning?: string }> {
-  const local = loadLocalHistory().filter((s) => s.id !== session.id);
+  settings: AppSettings,
+  authUser: AuthUser | null = null
+): Promise<{ backend: 'localStorage' | 'supabase' | 'neon'; warning?: string }> {
+  const key = getHistoryStorageKey(authUser?.id);
+  const local = loadLocalHistory(authUser?.id).filter((s) => s.id !== session.id);
   const updated = [{ ...session, storageBackend: 'localStorage' as const }, ...local].slice(0, 50);
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
+  localStorage.setItem(key, JSON.stringify(updated));
+
+  if (authUser) {
+    try {
+      await saveNeonSession({ ...session, storageBackend: 'neon' });
+      return { backend: 'neon' };
+    } catch (err) {
+      return {
+        backend: 'localStorage',
+        warning: `Saved locally; Neon sync failed (${err instanceof Error ? err.message : 'error'}).`,
+      };
+    }
+  }
 
   const sb = getSupabaseClient(settings);
   if (!sb) {
@@ -183,10 +230,20 @@ export async function saveRepairSession(
 
 export async function deleteRepairSession(
   id: string,
-  settings: AppSettings
+  settings: AppSettings,
+  authUser: AuthUser | null = null
 ): Promise<RepairSession[]> {
-  const remaining = loadLocalHistory().filter((s) => s.id !== id);
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(remaining));
+  const remaining = loadLocalHistory(authUser?.id).filter((s) => s.id !== id);
+  localStorage.setItem(getHistoryStorageKey(authUser?.id), JSON.stringify(remaining));
+
+  if (authUser) {
+    try {
+      await deleteNeonSession(id);
+    } catch {
+      // Ignore remote cleanup error
+    }
+    return remaining;
+  }
 
   const sb = getSupabaseClient(settings);
   if (sb) {
@@ -199,8 +256,21 @@ export async function deleteRepairSession(
   return remaining;
 }
 
-export async function clearAllRepairHistory(settings: AppSettings): Promise<void> {
-  localStorage.removeItem(HISTORY_KEY);
+export async function clearAllRepairHistory(
+  settings: AppSettings,
+  authUser: AuthUser | null = null
+): Promise<void> {
+  localStorage.removeItem(getHistoryStorageKey(authUser?.id));
+
+  if (authUser) {
+    try {
+      await clearAllNeonSessions();
+    } catch {
+      // Ignore remote cleanup error
+    }
+    return;
+  }
+
   const sb = getSupabaseClient(settings);
   if (sb) {
     try {

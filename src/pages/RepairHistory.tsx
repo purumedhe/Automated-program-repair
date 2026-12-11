@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { History, Trash2, FolderOpen, Download, FileText, Database } from 'lucide-react';
-import type { AppRoute, RepairSession } from '../types';
+import type { AppRoute, AuthUser, RepairSession } from '../types';
 import { StatusBadge } from '../components/StatusBadge';
 import { downloadMarkdownReport, downloadPdfReport } from '../lib/reports';
 
 interface RepairHistoryProps {
   sessions: RepairSession[];
-  storageBackend: 'localStorage' | 'supabase';
+  storageBackend: 'localStorage' | 'supabase' | 'neon';
+  authUser: AuthUser | null;
   onOpenSession: (session: RepairSession) => void;
   onDeleteSession: (id: string) => void;
   onClearAll: () => void;
@@ -16,6 +17,7 @@ interface RepairHistoryProps {
 export const RepairHistory: React.FC<RepairHistoryProps> = ({
   sessions,
   storageBackend,
+  authUser,
   onOpenSession,
   onDeleteSession,
   onClearAll,
@@ -36,9 +38,11 @@ export const RepairHistory: React.FC<RepairHistoryProps> = ({
           <div className="mt-1 flex items-center gap-2 text-xs text-slate-600">
             <Database className="h-3.5 w-3.5 text-slate-400" />
             <span>
-              {storageBackend === 'supabase'
-                ? 'Synced with Supabase Free Tier (plus local cache).'
-                : 'Stored locally in your browser localStorage (no cloud database configured).'}
+              {storageBackend === 'neon' && authUser
+                ? `Saved in Neon Postgres for account @${authUser.username}.`
+                : storageBackend === 'supabase'
+                  ? 'Synced with Supabase Free Tier (plus local cache).'
+                  : 'Stored locally in your browser localStorage (Guest mode).'}
             </span>
           </div>
         </div>

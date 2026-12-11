@@ -17,6 +17,7 @@ import {
 import type {
   AppRoute,
   AppSettings,
+  AuthUser,
   BugAnalysisResult,
   LLMProviderId,
   ProviderMetadata,
@@ -39,6 +40,7 @@ interface NewRepairProps {
   settings: AppSettings;
   providers: ProviderMetadata[];
   userApiKeys: Partial<Record<LLMProviderId, string>>;
+  authUser: AuthUser | null;
   initialDraft?: {
     title: string;
     sourceCode: string;
@@ -53,6 +55,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
   settings,
   providers,
   userApiKeys,
+  authUser,
   initialDraft,
   onSessionCompleted,
   onNavigate,
@@ -172,6 +175,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
         model: effectiveModel,
         userApiKey: userApiKeys[selectedProvider],
         settings,
+        authUser,
         onProgress: setProgress,
       });
       setPreAnalysis(session.bugAnalysis);

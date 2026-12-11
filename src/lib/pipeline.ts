@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  AuthUser,
   CandidateValidationResult,
   EvaluatedCandidate,
   LLMProviderId,
@@ -37,6 +38,7 @@ export async function runAutomatedRepairPipeline(params: {
   model: string;
   userApiKey?: string;
   settings: AppSettings;
+  authUser?: AuthUser | null;
   onProgress?: (progress: PipelineProgress) => void;
 }): Promise<RepairSession> {
   const { onProgress } = params;
@@ -186,7 +188,7 @@ export async function runAutomatedRepairPipeline(params: {
     storageBackend: 'localStorage',
   };
 
-  const saved = await saveRepairSession(session, params.settings);
+  const saved = await saveRepairSession(session, params.settings, params.authUser ?? null);
   session.storageBackend = saved.backend;
   if (saved.warning) {
     session.remainingWarnings.push(saved.warning);

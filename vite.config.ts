@@ -52,19 +52,26 @@ function vercelApiDevPlugin(): Plugin {
     configureServer(server) {
       loadDotEnvIfPresent();
       server.middlewares.use(async (req: IncomingMessage, res: ServerResponse, next) => {
-        const url = req.url?.split('?')[0];
-        if (!url || !url.startsWith('/api/')) {
+        const fullUrl = req.url || '/';
+        const parsedUrl = new URL(fullUrl, 'http://localhost');
+        const url = parsedUrl.pathname;
+        if (!url.startsWith('/api/')) {
           next();
           return;
         }
 
         const routeName = url.replace(/^\/api\//, '').replace(/\/+$/, '');
-        if (!['health', 'providers', 'repair'].includes(routeName)) {
+        if (!['health', 'providers', 'repair', 'auth', 'sessions'].includes(routeName)) {
           res.statusCode = 404;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ error: `Unknown API route: ${url}` }));
           return;
         }
+
+        const queryObj: Record<string, string> = {};
+        parsedUrl.searchParams.forEach((v, k) => {
+          queryObj[k] = v;
+        });
 
         try {
           const mod = await server.ssrLoadModule(`/api/${routeName}.ts`);
@@ -84,7 +91,7 @@ function vercelApiDevPlugin(): Plugin {
 
           const vercelReq = Object.assign(req, {
             body: parsedBody,
-            query: {},
+            query: queryObj,
             cookies: {},
           });
 

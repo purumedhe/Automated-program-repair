@@ -12,14 +12,20 @@ import {
   X,
   Cpu,
   ShieldCheck,
+  LogOut,
+  LogIn,
+  User,
 } from 'lucide-react';
-import type { AppRoute } from '../types';
+import type { AppRoute, AuthUser } from '../types';
 
 interface LayoutProps {
   activeRoute: AppRoute;
   onNavigate: (route: AppRoute) => void;
   activeSessionTitle?: string;
-  storageBackend: 'localStorage' | 'supabase';
+  storageBackend: 'localStorage' | 'supabase' | 'neon';
+  authUser: AuthUser | null;
+  onLogout: () => void;
+  onOpenLogin: () => void;
   children: React.ReactNode;
 }
 
@@ -39,6 +45,9 @@ export const Layout: React.FC<LayoutProps> = ({
   onNavigate,
   activeSessionTitle,
   storageBackend,
+  authUser,
+  onLogout,
+  onOpenLogin,
   children,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -92,7 +101,12 @@ export const Layout: React.FC<LayoutProps> = ({
           <div className="flex items-center gap-1.5 font-medium text-slate-700">
             <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
             <span>
-              Storage: {storageBackend === 'supabase' ? 'Supabase Free Tier' : 'Browser LocalStorage'}
+              Storage:{' '}
+              {storageBackend === 'neon'
+                ? 'Neon Postgres'
+                : storageBackend === 'supabase'
+                  ? 'Supabase Free Tier'
+                  : 'Browser LocalStorage'}
             </span>
           </div>
           <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
@@ -155,6 +169,31 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {authUser ? (
+              <div className="flex items-center gap-2">
+                <span className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 sm:inline-flex">
+                  <User className="h-3.5 w-3.5 text-indigo-600" />
+                  @{authUser.username}
+                </span>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Sign Out</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenLogin}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                Sign In
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('repair')}

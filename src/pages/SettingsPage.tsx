@@ -45,11 +45,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
         <div className="flex items-center gap-2.5">
-          <Settings className="h-5 w-5 text-indigo-600" />
+          <Settings className="h-5 w-5 text-blue-700" />
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base font-bold text-zinc-900">
               Settings & Free-Tier API Configuration
             </h2>
             <p className="text-xs text-slate-500">
@@ -70,7 +70,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           <button
             type="button"
             onClick={handleSave}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e40af] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e3a8a]"
           >
             {savedNotice ? <Check className="h-4 w-4" /> : null}
             {savedNotice ? 'Settings Saved' : 'Save Configuration'}

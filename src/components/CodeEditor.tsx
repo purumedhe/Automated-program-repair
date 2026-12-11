@@ -21,7 +21,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 }) => {
   return (
     <div
-      className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xs focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-100"
+      className="overflow-hidden rounded-lg border border-[#e5e2dc] bg-white focus-within:border-[#1e40af] focus-within:ring-2 focus-within:ring-blue-100"
       aria-label={ariaLabel}
     >
       <CodeMirror

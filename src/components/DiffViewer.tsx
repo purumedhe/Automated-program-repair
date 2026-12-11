@@ -56,20 +56,16 @@ export const DiffViewer: React.FC<DiffViewerProps> = ({
   }, [rows]);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-        <div className="flex items-center gap-3 font-medium text-slate-700">
+    <div className="overflow-hidden rounded-lg border border-[#e5e2dc] bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e2dc] bg-[#faf9f6] px-3 py-2 text-xs">
+        <div className="flex items-center gap-3 font-medium text-zinc-700">
           <span>{originalLabel}</span>
-          <span className="text-slate-400">→</span>
+          <span className="text-zinc-400">→</span>
           <span>{repairedLabel}</span>
         </div>
-        <div className="flex items-center gap-2 font-mono">
-          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-emerald-800">
-            +{stats.added}
-          </span>
-          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-rose-800">
-            -{stats.removed}
-          </span>
+        <div className="flex items-center gap-2 font-mono tabular-nums">
+          <span className="rounded bg-teal-100 px-1.5 py-0.5 text-teal-900">+{stats.added}</span>
+          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-rose-900">-{stats.removed}</span>
         </div>
       </div>
       <div className="max-h-96 overflow-auto font-mono text-xs leading-5">

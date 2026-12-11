@@ -299,12 +299,12 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
   return (
     <div className="space-y-6">
       {/* Header & Attribution */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+      <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
           <div>
             <div className="flex items-center gap-2">
-              <FlaskConical className="h-5 w-5 text-indigo-600" />
-              <h2 className="text-base font-bold text-slate-900">
+              <FlaskConical className="h-5 w-5 text-blue-700" />
+              <h2 className="text-base font-bold text-zinc-900">
                 Module 11 — QuixBugs Python Benchmark Evaluation
               </h2>
             </div>
@@ -326,7 +326,7 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
               type="button"
               disabled={runningBenchmark || verifyingRef || selectedNames.length === 0}
               onClick={handleRunLiveBenchmark}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e40af] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
             >
               <Play className="h-4 w-4" />
               {runningBenchmark
@@ -387,8 +387,8 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
                   onClick={() => toggleProgram(q.name)}
                   className={`rounded-md border px-2 py-1 font-mono text-[11px] transition ${
                     checked
-                      ? 'border-indigo-500 bg-indigo-600 text-white'
-                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                      ? 'border-[#1e40af] bg-[#1e40af] text-white'
+                      : 'border-stone-200 bg-white text-zinc-700 hover:bg-stone-100'
                   }`}
                 >
                   {q.name}
@@ -498,7 +498,7 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
                   <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                   <Tooltip />
                   <Legend />
-                  <Bar dataKey="rate" name="Success Rate (%)" fill="#4f46e5" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="rate" name="Success Rate (%)" fill="#1e40af" radius={[4, 4, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>

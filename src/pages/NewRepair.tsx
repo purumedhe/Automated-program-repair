@@ -13,6 +13,8 @@ import {
   ArrowRight,
   CheckCircle2,
   XCircle,
+  Scale,
+  Cpu,
 } from 'lucide-react';
 import type {
   AppRoute,
@@ -33,7 +35,7 @@ import {
   downloadPythonFile,
 } from '../lib/reports';
 import { CodeEditor } from '../components/CodeEditor';
-import { DiffViewer } from '../components/DiffViewer';
+import { PatchComparisonMatrix } from '../components/PatchComparisonMatrix';
 import { StatusBadge } from '../components/StatusBadge';
 
 interface NewRepairProps {
@@ -82,7 +84,6 @@ export const NewRepair: React.FC<NewRepairProps> = ({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [completedSession, setCompletedSession] = useState<RepairSession | null>(null);
   const [copied, setCopied] = useState(false);
-  const [showDiff, setShowDiff] = useState(true);
 
   const activeProviderMeta = providers.find((p) => p.id === selectedProvider);
   const effectiveModel =
@@ -207,23 +208,13 @@ export const NewRepair: React.FC<NewRepairProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Privacy & External Processing Disclosure */}
-      <div className="flex items-start gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-950">
-        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-indigo-600" />
-        <div>
-          <span className="font-semibold">Privacy & Execution Notice:</span> When you start a repair, the submitted Python code, optional error message, and optional test cases are transmitted over HTTPS to your selected external LLM provider ({activeProviderMeta?.name || selectedProvider}) for patch generation. Do not submit proprietary secrets or credentials. Candidate Python execution runs locally in your browser inside an isolated Pyodide Web Worker with timeout termination.
-        </div>
-      </div>
-
-      {/* Controls & Sample Presets */}
-      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 md:flex-row md:items-center">
+      {/* Submission Card */}
+      <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs sm:p-6">
+        <div className="flex flex-col justify-between gap-3 border-b border-[#e5e2dc] pb-4 md:flex-row md:items-center">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              Submit Buggy Python Program
-            </h2>
-            <p className="text-xs text-slate-500">
-              Load a sample test case, upload a `.py` file, or paste your own Python module and test suite.
+            <h2 className="text-base font-bold text-zinc-900">Submit Buggy Python Code</h2>
+            <p className="text-xs text-zinc-500">
+              Choose a preset bug or upload a `.py` file, then generate 5 validated repair patches.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -233,7 +224,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
                 if (e.target.value) handleLoadSample(e.target.value);
               }}
               defaultValue=""
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
+              className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 focus:border-[#1e40af] focus:outline-none"
             >
               <option value="" disabled>
                 Load sample bug...
@@ -245,15 +236,10 @@ export const NewRepair: React.FC<NewRepairProps> = ({
               ))}
             </select>
 
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100">
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-stone-300 bg-[#faf9f6] px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-stone-100">
               <Upload className="h-3.5 w-3.5" />
-              Upload .py File
-              <input
-                type="file"
-                accept=".py,.txt"
-                onChange={handleFileUpload}
-                className="hidden"
-              />
+              Upload .py
+              <input type="file" accept=".py,.txt" onChange={handleFileUpload} className="hidden" />
             </label>
           </div>
         </div>
@@ -261,37 +247,40 @@ export const NewRepair: React.FC<NewRepairProps> = ({
         {/* Title & Provider Row */}
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
           <div>
-            <label className="block text-xs font-medium text-slate-700">
-              Session Title
-            </label>
+            <label className="block text-xs font-medium text-zinc-700">Session Title</label>
             <input
               type="text"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g., Binary Search Off-by-One Fix"
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+              placeholder="e.g., Binary Search Fix"
+              className="mt-1 w-full rounded-lg border border-stone-300 px-3 py-2 text-sm focus:border-[#1e40af] focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">
+            <label className="block text-xs font-medium text-zinc-700">
               Free-Tier LLM Provider
             </label>
             <select
               value={selectedProvider}
               onChange={(e) => handleProviderChange(e.target.value as LLMProviderId)}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-[#1e40af] focus:outline-none"
             >
               {providers.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} {p.serverKeyConfigured ? '(Server Key Ready)' : userApiKeys[p.id] ? '(Session Key Set)' : ''}
+                  {p.name}{' '}
+                  {p.serverKeyConfigured
+                    ? '(Server Ready)'
+                    : userApiKeys[p.id]
+                      ? '(Session Key)'
+                      : ''}
                 </option>
               ))}
             </select>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-slate-700">Model</label>
+            <label className="block text-xs font-medium text-zinc-700">Model</label>
             <select
               value={customModelMode ? '__custom__' : effectiveModel}
               onChange={(e) => {
@@ -302,7 +291,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
                   setSelectedModel(e.target.value);
                 }
               }}
-              className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
+              className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-[#1e40af] focus:outline-none"
             >
               {(activeProviderMeta?.models ?? []).map((m) => (
                 <option key={m.id} value={m.id}>
@@ -317,7 +306,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
                 value={selectedModel}
                 onChange={(e) => setSelectedModel(e.target.value)}
                 placeholder="Enter exact provider model ID"
-                className="mt-1.5 w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                className="mt-1.5 w-full rounded-lg border border-stone-300 px-3 py-1.5 font-mono text-xs focus:border-[#1e40af] focus:outline-none"
               />
             )}
           </div>
@@ -326,7 +315,9 @@ export const NewRepair: React.FC<NewRepairProps> = ({
         {!hasKeyAvailable && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
             <span>
-              No API key configured for <strong>{activeProviderMeta?.name}</strong>. Add a free-tier key in Settings or set <code className="font-mono">{activeProviderMeta?.keyEnvVar}</code> on the server.
+              No API key configured for <strong>{activeProviderMeta?.name}</strong>. Add a
+              free-tier key in Settings or set{' '}
+              <code className="font-mono">{activeProviderMeta?.keyEnvVar}</code> on the server.
             </span>
             <button
               type="button"
@@ -342,10 +333,10 @@ export const NewRepair: React.FC<NewRepairProps> = ({
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div>
             <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-xs font-semibold text-slate-700">
+              <label className="text-xs font-semibold text-zinc-700">
                 Buggy Python Source Code
               </label>
-              <span className="text-[11px] text-slate-400">Max 32 KB</span>
+              <span className="text-[11px] text-zinc-400">Max 32 KB</span>
             </div>
             <CodeEditor
               value={sourceCode}
@@ -358,26 +349,24 @@ export const NewRepair: React.FC<NewRepairProps> = ({
           <div className="space-y-4">
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <label className="text-xs font-semibold text-slate-700">
-                  Optional Error Message / Traceback
+                <label className="text-xs font-semibold text-zinc-700">
+                  Error Message / Traceback (Optional)
                 </label>
-                <span className="text-[11px] text-slate-400">Helps locate bug</span>
               </div>
               <textarea
                 value={errorMessage}
                 onChange={(e) => setErrorMessage(e.target.value)}
                 rows={4}
-                placeholder="Paste Python traceback, SyntaxError, or observed failure description..."
-                className="w-full rounded-lg border border-slate-200 p-2.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                placeholder="Paste Python traceback, SyntaxError, or bug description..."
+                className="w-full rounded-lg border border-stone-200 p-2.5 font-mono text-xs focus:border-[#1e40af] focus:outline-none"
               />
             </div>
 
             <div>
               <div className="mb-1.5 flex items-center justify-between">
-                <label className="text-xs font-semibold text-slate-700">
-                  Optional Automated Test Cases (pytest-style `def test_*` or `assert`)
+                <label className="text-xs font-semibold text-zinc-700">
+                  Automated Test Cases (Optional, Pyodide Worker)
                 </label>
-                <span className="text-[11px] text-slate-400">Executed in Pyodide Worker</span>
               </div>
               <CodeEditor
                 value={testCases}
@@ -389,43 +378,53 @@ export const NewRepair: React.FC<NewRepairProps> = ({
           </div>
         </div>
 
-        {/* Action Buttons */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <button
-            type="button"
-            disabled={analyzingOnly || running}
-            onClick={handlePreAnalyze}
-            className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <Search className="h-4 w-4" />
-            {analyzingOnly ? 'Analyzing AST...' : 'Run Module 1: Pre-Analyze Bug'}
-          </button>
+        {/* Footer Actions + Concise Privacy Note */}
+        <div className="mt-5 flex flex-col justify-between gap-3 border-t border-[#e5e2dc] pt-4 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-2 text-[11px] text-zinc-500">
+            <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-700" />
+            <span>
+              Code is sent to <strong>{activeProviderMeta?.name || selectedProvider}</strong> for
+              patch generation (avoid secrets). Tests run locally in an isolated Pyodide Web Worker.
+            </span>
+          </div>
 
-          <button
-            type="button"
-            disabled={running}
-            onClick={handleRunRepair}
-            className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-60"
-          >
-            <Play className="h-4 w-4" />
-            {running ? 'Running Repair Pipeline...' : 'Generate & Optimize Repairs'}
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={analyzingOnly || running}
+              onClick={handlePreAnalyze}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-xs font-semibold text-zinc-700 hover:bg-stone-50 disabled:opacity-50"
+            >
+              <Search className="h-3.5 w-3.5" />
+              {analyzingOnly ? 'Analyzing...' : 'Pre-Analyze Bug'}
+            </button>
+
+            <button
+              type="button"
+              disabled={running}
+              onClick={handleRunRepair}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#1e40af] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#1e3a8a] disabled:opacity-60"
+            >
+              <Play className="h-4 w-4" />
+              {running ? 'Running Pipeline...' : 'Generate & Optimize Repairs'}
+            </button>
+          </div>
         </div>
 
         {/* Progress Bar */}
         {running && progress && (
-          <div className="mt-4 rounded-lg border border-indigo-200 bg-indigo-50/60 p-4">
-            <div className="flex items-center justify-between text-xs font-semibold text-indigo-900">
+          <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50/70 p-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-blue-950">
               <span>{progress.label}</span>
-              <span>{progress.percent}%</span>
+              <span className="tabular-nums">{progress.percent}%</span>
             </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-indigo-100">
+            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-blue-100">
               <div
-                className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+                className="h-full rounded-full bg-[#1e40af] transition-all duration-300"
                 style={{ width: `${progress.percent}%` }}
               />
             </div>
-            <p className="mt-1.5 text-xs text-indigo-800">{progress.detail}</p>
+            <p className="mt-1.5 text-xs text-blue-900">{progress.detail}</p>
           </div>
         )}
 
@@ -441,12 +440,12 @@ export const NewRepair: React.FC<NewRepairProps> = ({
         )}
       </div>
 
-      {/* Module 1: Bug Pre-Analysis Output */}
+      {/* Module 1: Static Bug Pre-Analysis */}
       {preAnalysis && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Module 1 — Static Python Bug Pre-Analysis
+        <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e2dc] pb-3">
+            <h3 className="text-sm font-semibold text-zinc-900">
+              Module 1 — Static Bug Pre-Analysis
             </h3>
             <div className="flex items-center gap-2">
               <StatusBadge variant="info">{preAnalysis.analyzerEngine}</StatusBadge>
@@ -456,32 +455,32 @@ export const NewRepair: React.FC<NewRepairProps> = ({
             </div>
           </div>
 
-          <p className="mt-3 text-sm text-slate-700">{preAnalysis.summary}</p>
+          <p className="mt-3 text-sm text-zinc-700">{preAnalysis.summary}</p>
 
           <div className="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg bg-slate-50 p-3">
-              <div className="font-medium text-slate-500">Likely Location</div>
-              <div className="mt-1 font-mono font-semibold text-slate-900">
+            <div className="rounded-lg bg-[#faf9f6] p-3">
+              <div className="font-medium text-zinc-500">Likely Location</div>
+              <div className="mt-1 font-mono font-semibold text-zinc-900">
                 {preAnalysis.likelyLocation || 'Not statically pinpointed'}
               </div>
             </div>
-            <div className="rounded-lg bg-slate-50 p-3">
-              <div className="font-medium text-slate-500">Functions Extracted</div>
-              <div className="mt-1 font-mono text-slate-900">
+            <div className="rounded-lg bg-[#faf9f6] p-3">
+              <div className="font-medium text-zinc-500">Functions Extracted</div>
+              <div className="mt-1 font-mono text-zinc-900">
                 {preAnalysis.functions.length
                   ? preAnalysis.functions.map((f) => `${f.name}()`).join(', ')
                   : 'None'}
               </div>
             </div>
-            <div className="rounded-lg bg-slate-50 p-3">
-              <div className="font-medium text-slate-500">Classes / Imports</div>
-              <div className="mt-1 font-mono text-slate-900">
+            <div className="rounded-lg bg-[#faf9f6] p-3">
+              <div className="font-medium text-zinc-500">Classes / Imports</div>
+              <div className="mt-1 font-mono text-zinc-900">
                 {preAnalysis.classes.length} class(es), {preAnalysis.imports.length} import(s)
               </div>
             </div>
-            <div className="rounded-lg bg-slate-50 p-3">
-              <div className="font-medium text-slate-500">Undefined Refs</div>
-              <div className="mt-1 font-mono text-slate-900">
+            <div className="rounded-lg bg-[#faf9f6] p-3">
+              <div className="font-medium text-zinc-500">Undefined Refs</div>
+              <div className="mt-1 font-mono text-zinc-900">
                 {preAnalysis.undefinedNames.length ? preAnalysis.undefinedNames.join(', ') : 'None'}
               </div>
             </div>
@@ -498,139 +497,128 @@ export const NewRepair: React.FC<NewRepairProps> = ({
             </div>
           )}
 
-          <p className="mt-3 text-[11px] text-slate-500">{preAnalysis.limitationsNote}</p>
+          <p className="mt-3 text-[11px] text-zinc-500">{preAnalysis.limitationsNote}</p>
         </div>
       )}
 
-      {/* Module 8: Final Repair Output */}
+      {/* Visual Results Spotlight + All-Patch Comparison Matrix */}
       {completedSession && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-          <div className="flex flex-col justify-between gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center">
-            <div className="flex items-center gap-2.5">
-              {completedSession.finalStatus === 'REPAIR_FOUND' ? (
-                <CheckCircle2 className="h-5 w-5 text-emerald-600" />
-              ) : (
-                <XCircle className="h-5 w-5 text-rose-600" />
-              )}
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {completedSession.finalStatus === 'REPAIR_FOUND'
-                    ? `Final Selected Repair: ${completedSession.finalSelectedCandidateId}`
-                    : 'No Reliable Repair Found'}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Generated {completedSession.generatedCount} of {completedSession.requestedCount} candidate(s) via {completedSession.provider}/{completedSession.model} in {completedSession.llmLatencyMs} ms
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {selectedCandidate && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleCopyRepaired}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copied ? 'Copied' : 'Copy Code'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadPythonFile(selectedCandidate.repairedCode)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                  >
-                    <FileCode className="h-3.5 w-3.5" />
-                    Download .py
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => downloadPdfReport(completedSession)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Diagnostic PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => downloadMarkdownReport(completedSession)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <FileText className="h-3.5 w-3.5" />
-                Markdown Report
-              </button>
-            </div>
-          </div>
-
-          <p className="mt-4 text-sm leading-relaxed text-slate-700">
-            {completedSession.finalExplanation}
-          </p>
-
-          {completedSession.remainingWarnings.length > 0 && (
-            <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-              <div className="font-semibold">Warnings & Notes:</div>
-              <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                {completedSession.remainingWarnings.map((w, idx) => (
-                  <li key={idx}>{w}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {selectedCandidate && (
-            <div className="mt-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Patch View
-                </span>
-                <div className="inline-flex rounded-lg border border-slate-200 p-0.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setShowDiff(true)}
-                    className={`rounded-md px-2.5 py-1 font-medium ${showDiff ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600'}`}
-                  >
-                    Code Diff
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowDiff(false)}
-                    className={`rounded-md px-2.5 py-1 font-medium ${!showDiff ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600'}`}
-                  >
-                    Repaired Code
-                  </button>
+        <div className="space-y-5">
+          {/* Winning Patch & Justification Card */}
+          <div className="rounded-xl border border-[#e5e2dc] bg-white p-6 shadow-xs">
+            <div className="flex flex-col justify-between gap-4 border-b border-[#e5e2dc] pb-4 md:flex-row md:items-center">
+              <div className="flex items-start gap-3">
+                {completedSession.finalStatus === 'REPAIR_FOUND' ? (
+                  <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-teal-700" />
+                ) : (
+                  <XCircle className="mt-0.5 h-6 w-6 shrink-0 text-rose-600" />
+                )}
+                <div>
+                  <h3 className="text-base font-bold text-zinc-900">
+                    {completedSession.finalStatus === 'REPAIR_FOUND'
+                      ? `Final Selected Patch: ${completedSession.finalSelectedCandidateId}`
+                      : 'No Reliable Repair Found'}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-zinc-500">
+                    {completedSession.generatedCount} of {completedSession.requestedCount}{' '}
+                    candidates generated via {completedSession.provider}/{completedSession.model}{' '}
+                    in {completedSession.llmLatencyMs} ms
+                  </p>
                 </div>
               </div>
 
-              {showDiff ? (
-                <DiffViewer
-                  originalCode={completedSession.sourceCode}
-                  repairedCode={selectedCandidate.repairedCode}
-                  repairedLabel={`Selected (${selectedCandidate.candidateId})`}
-                />
-              ) : (
-                <CodeEditor value={selectedCandidate.repairedCode} readOnly height="260px" />
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedCandidate && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleCopyRepaired}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-stone-50"
+                    >
+                      {copied ? (
+                        <Check className="h-3.5 w-3.5 text-teal-700" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {copied ? 'Copied' : 'Copy Code'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadPythonFile(selectedCandidate.repairedCode)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-stone-50"
+                    >
+                      <FileCode className="h-3.5 w-3.5" />
+                      Download .py
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => downloadPdfReport(completedSession)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Diagnostic PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadMarkdownReport(completedSession)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 hover:bg-stone-50"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  Markdown
+                </button>
+              </div>
             </div>
-          )}
 
-          <div className="mt-5 flex flex-wrap gap-3 border-t border-slate-100 pt-4">
-            <button
-              type="button"
-              onClick={() => onNavigate('candidates')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-            >
-              Inspect All {completedSession.generatedCount} Candidates <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('comparison')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Compare Weighted vs QUBO Selection <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+            {/* Selection Justification + Algorithm Agreement Strip */}
+            <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
+              <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-4 text-xs text-zinc-800 lg:col-span-2">
+                <div className="font-semibold text-teal-900">
+                  Selection Justification & Outcome
+                </div>
+                <p className="mt-1 leading-relaxed">{completedSession.finalExplanation}</p>
+              </div>
+
+              <div className="flex flex-col justify-between rounded-lg border border-[#e5e2dc] bg-[#faf9f6] p-4 text-xs">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1 text-zinc-600">
+                      <Scale className="h-3.5 w-3.5 text-blue-700" /> Weighted Ranking:
+                    </span>
+                    <span className="font-mono font-bold text-zinc-900">
+                      {completedSession.comparison.weightedSelectedId || 'None'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1 text-zinc-600">
+                      <Cpu className="h-3.5 w-3.5 text-teal-700" /> QUBO-SA:
+                    </span>
+                    <span className="font-mono font-bold text-zinc-900">
+                      {completedSession.comparison.quboSelectedId || 'None'}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('comparison')}
+                  className="mt-3 inline-flex items-center justify-center gap-1 rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-zinc-800 hover:bg-stone-50"
+                >
+                  Open QUBO & Annealing Charts <ArrowRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {completedSession.remainingWarnings.length > 0 && (
+              <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <span className="font-semibold">Notes:</span>{' '}
+                {completedSession.remainingWarnings.join(' • ')}
+              </div>
+            )}
           </div>
+
+          {/* All 5 Patches Side-by-Side Comparison + Diff + Justification */}
+          <PatchComparisonMatrix session={completedSession} />
         </div>
       )}
     </div>

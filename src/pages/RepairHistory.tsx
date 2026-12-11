@@ -27,11 +27,11 @@ export const RepairHistory: React.FC<RepairHistoryProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs sm:flex-row sm:items-center">
+      <div className="flex flex-col justify-between gap-4 rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs sm:flex-row sm:items-center">
         <div>
           <div className="flex items-center gap-2">
-            <History className="h-5 w-5 text-indigo-600" />
-            <h2 className="text-base font-bold text-slate-900">
+            <History className="h-5 w-5 text-blue-700" />
+            <h2 className="text-base font-bold text-zinc-900">
               Module 10 — Persistent Repair History ({sessions.length})
             </h2>
           </div>
@@ -93,7 +93,7 @@ export const RepairHistory: React.FC<RepairHistoryProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('repair')}
-            className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            className="mt-4 rounded-lg bg-[#1e40af] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e3a8a]"
           >
             Run a Code Repair
           </button>
@@ -134,7 +134,7 @@ export const RepairHistory: React.FC<RepairHistoryProps> = ({
                     onOpenSession(s);
                     onNavigate('candidates');
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                   Reopen

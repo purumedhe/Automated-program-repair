@@ -4,10 +4,10 @@ import { Cpu, Shield, Scale, BookOpen } from 'lucide-react';
 export const AboutPage: React.FC = () => {
   return (
     <div className="space-y-6">
-      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
+      <div className="rounded-xl border border-[#e5e2dc] bg-white p-6 shadow-xs">
         <div className="flex items-center gap-2.5">
-          <BookOpen className="h-5 w-5 text-indigo-600" />
-          <h2 className="text-lg font-bold text-slate-900">
+          <BookOpen className="h-5 w-5 text-blue-700" />
+          <h2 className="text-lg font-bold text-zinc-900">
             AI-Driven Automated Program Repair Using Large Language Models with Quantum-Inspired Validation and Selection Techniques
           </h2>
         </div>
@@ -19,8 +19,8 @@ export const AboutPage: React.FC = () => {
       <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="flex items-center gap-2">
-            <Cpu className="h-4 w-4 text-indigo-600" />
-            <h3 className="text-sm font-semibold text-slate-900">
+            <Cpu className="h-4 w-4 text-blue-700" />
+            <h3 className="text-sm font-semibold text-zinc-900">
               QUBO Mathematical Formulation (Quantum-Inspired, Classical Solver)
             </h3>
           </div>

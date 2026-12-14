@@ -15,7 +15,6 @@ import {
   LogOut,
   LogIn,
   User,
-  PanelLeft,
 } from 'lucide-react';
 import type { AppRoute, AuthUser } from '../types';
 
@@ -132,36 +131,29 @@ export const Layout: React.FC<LayoutProps> = ({
         }`}
       >
         <div
-          className={`flex border-b border-[#e5e2dc] ${
-            collapsed
-              ? 'flex-col items-center justify-center gap-2 px-2 py-3'
-              : 'items-center justify-between px-3.5 py-3.5'
+          className={`flex items-center border-b border-[#e5e2dc] py-3.5 ${
+            collapsed ? 'justify-center px-2' : 'gap-2.5 px-3.5'
           }`}
         >
-          <div className="flex items-center gap-2.5 overflow-hidden">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1e40af] text-white">
-              <Terminal className="h-4 w-4" />
-            </div>
-            {!collapsed && (
-              <div className="min-w-0">
-                <div className="truncate text-sm font-bold tracking-tight text-zinc-900">
-                  QRepair Lab
-                </div>
-                <div className="truncate text-[11px] font-medium text-zinc-500">
-                  Python APR Workbench
-                </div>
-              </div>
-            )}
-          </div>
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="shrink-0 rounded-md p-1.5 text-zinc-500 hover:bg-stone-100 hover:text-zinc-800"
+            className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-[#1e40af] text-white transition hover:bg-[#1e3a8a]"
           >
-            <PanelLeft className="h-4 w-4" />
+            <Menu className="h-4 w-4" />
           </button>
+          {!collapsed && (
+            <div className="min-w-0">
+              <div className="truncate text-sm font-bold tracking-tight text-zinc-900">
+                QRepair Lab
+              </div>
+              <div className="truncate text-[11px] font-medium text-zinc-500">
+                Python APR Workbench
+              </div>
+            </div>
+          )}
         </div>
 
         {renderNav(collapsed)}

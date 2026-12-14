@@ -132,7 +132,13 @@ export const Layout: React.FC<LayoutProps> = ({
           collapsed ? 'w-16' : 'w-60'
         }`}
       >
-        <div className="flex items-center justify-between border-b border-[#e5e2dc] px-3.5 py-3.5">
+        <div
+          className={`flex border-b border-[#e5e2dc] ${
+            collapsed
+              ? 'flex-col items-center justify-center gap-2 px-2 py-3'
+              : 'items-center justify-between px-3.5 py-3.5'
+          }`}
+        >
           <div className="flex items-center gap-2.5 overflow-hidden">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#1e40af] text-white">
               <Terminal className="h-4 w-4" />
@@ -153,7 +159,7 @@ export const Layout: React.FC<LayoutProps> = ({
             onClick={() => setCollapsed((c) => !c)}
             title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="rounded-md p-1 text-zinc-400 hover:bg-stone-100 hover:text-zinc-700"
+            className="shrink-0 rounded-md p-1.5 text-zinc-500 hover:bg-stone-100 hover:text-zinc-800"
           >
             {collapsed ? (
               <PanelLeftOpen className="h-4 w-4" />

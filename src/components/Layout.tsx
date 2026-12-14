@@ -15,8 +15,7 @@ import {
   LogOut,
   LogIn,
   User,
-  PanelLeftClose,
-  PanelLeftOpen,
+  PanelLeft,
 } from 'lucide-react';
 import type { AppRoute, AuthUser } from '../types';
 
@@ -161,11 +160,7 @@ export const Layout: React.FC<LayoutProps> = ({
             aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             className="shrink-0 rounded-md p-1.5 text-zinc-500 hover:bg-stone-100 hover:text-zinc-800"
           >
-            {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
-              <PanelLeftClose className="h-4 w-4" />
-            )}
+            <PanelLeft className="h-4 w-4" />
           </button>
         </div>
 

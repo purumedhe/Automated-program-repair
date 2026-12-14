@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildDiagnosticPdfDocument, generateMarkdownReport } from '../src/lib/reports';
+import {
+  buildBenchmarkPdfDocument,
+  buildDiagnosticPdfDocument,
+  generateBenchmarkCsvReport,
+  generateMarkdownReport,
+} from '../src/lib/reports';
 import { runHeuristicPythonAnalysis } from '../src/lib/bugAnalyzer';
 import { solveQuboSelection } from '../src/lib/qubo';
 import { rankCandidatesWeighted } from '../src/lib/ranking';
@@ -123,5 +128,56 @@ describe('Module 9: Markdown and PDF Diagnostic Reports', () => {
     const header = new TextDecoder().decode(new Uint8Array(pdfOutput).slice(0, 5));
     expect(header).toBe('%PDF-');
     expect(pdfOutput.byteLength).toBeGreaterThan(2000);
+  });
+
+  it('generates valid Benchmark CSV and PDF reports from actual metrics', () => {
+    const summary = {
+      executedAt: '2026-12-14T05:00:00.000Z',
+      provider: 'groq' as const,
+      model: 'openai/gpt-oss-120b',
+      totalEvaluated: 1,
+      successfulRepairs: 1,
+      failedRepairs: 0,
+      candidateGenerationSuccessRate: 1,
+      syntaxValidationRate: 1,
+      testPassRate: 1,
+      weightedRepairRate: 1,
+      quboRepairRate: 1,
+      weightedReferenceMatchRate: 0,
+      quboReferenceMatchRate: 0,
+      quboExhaustiveMatchRate: 1,
+      algorithmAgreementRate: 1,
+      averageProcessingTimeMs: 1200,
+      results: [
+        {
+          name: 'bitcount',
+          status: 'completed' as const,
+          buggyReproducedFailure: true,
+          generatedCount: 5,
+          anySyntaxValid: true,
+          anyTestsPassed: true,
+          weightedSelectedId: 'cand-1',
+          quboSelectedId: 'cand-1',
+          exhaustiveSelectedId: 'cand-1',
+          weightedTestsPassed: true,
+          quboTestsPassed: true,
+          weightedMatchesReference: false,
+          quboMatchesReference: false,
+          quboMatchesExhaustive: true,
+          algorithmsAgree: true,
+          llmLatencyMs: 650,
+          processingTimeMs: 1200,
+        },
+      ],
+    };
+
+    const csv = generateBenchmarkCsvReport(summary);
+    expect(csv).toContain('bitcount,completed,true,5');
+    expect(csv).toContain('Exact Reference Match Rate (QUBO-SA),0.00%');
+
+    const pdf = buildBenchmarkPdfDocument(summary);
+    const bytes = pdf.output('arraybuffer');
+    const hdr = new TextDecoder().decode(new Uint8Array(bytes).slice(0, 5));
+    expect(hdr).toBe('%PDF-');
   });
 });

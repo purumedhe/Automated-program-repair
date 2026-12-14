@@ -143,7 +143,7 @@ export const App: React.FC = () => {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [providers, setProviders] = useState<ProviderMetadata[]>(FALLBACK_PROVIDERS);
   const [userApiKeys, setUserApiKeys] = useState<Partial<Record<LLMProviderId, string>>>(() =>
-    loadUserApiKeys()
+    loadSettings().rememberKeysInSessionStorage ? loadUserApiKeys() : {}
   );
   const [authReady, setAuthReady] = useState(false);
   const [dbConfigured, setDbConfigured] = useState(false);
@@ -204,11 +204,27 @@ export const App: React.FC = () => {
   const handleSaveSettings = (next: AppSettings) => {
     saveSettings(next);
     setSettings(next);
+    if (!next.rememberKeysInSessionStorage) {
+      clearUserApiKeys();
+    }
   };
 
-  const handleSaveUserApiKey = (provider: LLMProviderId, key: string) => {
-    saveUserApiKey(provider, key);
-    setUserApiKeys(loadUserApiKeys());
+  const handleSaveUserApiKey = (
+    provider: LLMProviderId,
+    key: string,
+    persistInSession: boolean
+  ) => {
+    setUserApiKeys((prev) => {
+      const next = { ...prev };
+      if (key.trim()) next[provider] = key.trim();
+      else delete next[provider];
+      return next;
+    });
+    if (persistInSession) {
+      saveUserApiKey(provider, key);
+    } else {
+      clearUserApiKeys();
+    }
   };
 
   const handleClearApiKeys = () => {
@@ -326,6 +342,8 @@ export const App: React.FC = () => {
           sessions={sessions}
           storageBackend={storageBackend}
           authUser={authUser}
+          persistHistory={settings.persistHistory}
+          onTogglePersistHistory={(next) => handleSaveSettings({ ...settings, persistHistory: next })}
           onOpenSession={(s) => setActiveSession(s)}
           onDeleteSession={handleDeleteSession}
           onClearAll={handleClearAllHistory}
@@ -338,9 +356,12 @@ export const App: React.FC = () => {
           settings={settings}
           providers={providers}
           userApiKeys={userApiKeys}
+          authUser={authUser}
+          storageBackend={storageBackend}
           onSaveSettings={handleSaveSettings}
           onSaveUserApiKey={handleSaveUserApiKey}
           onClearApiKeys={handleClearApiKeys}
+          onClearHistory={handleClearAllHistory}
         />
       )}
 

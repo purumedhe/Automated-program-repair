@@ -29,9 +29,13 @@ export function getDefaultSettings(): AppSettings {
     provider: 'groq',
     model: 'openai/gpt-oss-120b',
     customBaseUrl: '',
+    defaultCandidateCount: 5,
     scoringWeights: { ...DEFAULT_SCORING_WEIGHTS },
     quboParams: { ...DEFAULT_QUBO_PARAMETERS },
     workerTimeoutMs: 4000,
+    enterpriseMode: false,
+    persistHistory: true,
+    rememberKeysInSessionStorage: false,
     supabaseUrl: import.meta.env.VITE_SUPABASE_URL || '',
     supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY || '',
   };
@@ -95,6 +99,18 @@ export function saveUserApiKey(provider: LLMProviderId, apiKey: string): void {
 
 export function clearUserApiKeys(): void {
   sessionStorage.removeItem(SESSION_API_KEYS_KEY);
+}
+
+export function clearTemporaryAppData(): void {
+  sessionStorage.removeItem(SESSION_API_KEYS_KEY);
+  localStorage.removeItem(BENCHMARK_KEY);
+  // Clear guest/cached local histories without touching user settings
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith(HISTORY_KEY_PREFIX)) {
+      localStorage.removeItem(k);
+    }
+  }
 }
 
 function getSupabaseClient(settings: AppSettings): SupabaseClient | null {

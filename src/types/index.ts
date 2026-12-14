@@ -21,6 +21,14 @@ export interface ProviderMetadata {
   privacyNote: string;
 }
 
+export interface ProviderTestResult {
+  ok: boolean;
+  status: 'connected' | 'not_configured' | 'invalid_key' | 'rate_limited' | 'connection_failed';
+  message: string;
+  latencyMs?: number;
+  mode: 'server' | 'browser_local';
+}
+
 export interface SyntaxErrorInfo {
   line: number;
   column: number;
@@ -243,6 +251,7 @@ export interface RepairSession {
   requestedCount: number;
   generatedCount: number;
   llmLatencyMs: number;
+  totalPipelineMs?: number;
   llmWarnings: string[];
   bugAnalysis: BugAnalysisResult;
   candidates: EvaluatedCandidate[];
@@ -266,10 +275,13 @@ export interface QuixBugsProblem {
   requiresNodeHelper: boolean;
 }
 
+export type BenchmarkProgramStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
+
 export interface BenchmarkProgramResult {
   name: string;
-  status: 'completed' | 'error';
+  status: BenchmarkProgramStatus;
   errorMessage?: string;
+  buggyReproducedFailure?: boolean;
   generatedCount: number;
   anySyntaxValid: boolean;
   anyTestsPassed: boolean;
@@ -281,6 +293,8 @@ export interface BenchmarkProgramResult {
   weightedMatchesReference: boolean;
   quboMatchesReference: boolean;
   quboMatchesExhaustive: boolean;
+  algorithmsAgree?: boolean;
+  llmLatencyMs?: number;
   processingTimeMs: number;
 }
 
@@ -288,7 +302,11 @@ export interface BenchmarkSummary {
   executedAt: string;
   provider: LLMProviderId;
   model: string;
+  totalSelected?: number;
   totalEvaluated: number;
+  successfulRepairs?: number;
+  failedRepairs?: number;
+  pendingCount?: number;
   candidateGenerationSuccessRate: number;
   syntaxValidationRate: number;
   testPassRate: number;
@@ -297,6 +315,8 @@ export interface BenchmarkSummary {
   weightedReferenceMatchRate: number;
   quboReferenceMatchRate: number;
   quboExhaustiveMatchRate: number;
+  algorithmAgreementRate?: number;
+  averageLlmLatencyMs?: number;
   averageProcessingTimeMs: number;
   results: BenchmarkProgramResult[];
 }
@@ -305,9 +325,13 @@ export interface AppSettings {
   provider: LLMProviderId;
   model: string;
   customBaseUrl: string;
+  defaultCandidateCount: number;
   scoringWeights: ScoringWeights;
   quboParams: QuboParameters;
   workerTimeoutMs: number;
+  enterpriseMode: boolean;
+  persistHistory: boolean;
+  rememberKeysInSessionStorage: boolean;
   supabaseUrl: string;
   supabaseAnonKey: string;
 }

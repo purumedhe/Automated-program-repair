@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { createTwoFilesPatch } from 'diff';
-import type { RepairSession } from '../types';
+import type { BenchmarkSummary, RepairSession } from '../types';
 
 export const PROJECT_TITLE =
   'AI-Driven Automated Program Repair Using Large Language Models with Quantum-Inspired Validation and Selection Techniques';
@@ -376,4 +376,168 @@ export function downloadPythonFile(code: string, filename = 'repaired_solution.p
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+function escapeCsvCell(value: string | number | boolean | undefined): string {
+  const str = value === undefined ? '' : String(value);
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function generateBenchmarkCsvReport(summary: BenchmarkSummary): string {
+  const lines: string[] = [];
+  lines.push('# QRepair Lab — QuixBugs Benchmark Evaluation Report');
+  lines.push(`# Evaluation Date,${escapeCsvCell(summary.executedAt)}`);
+  lines.push('# Dataset,QuixBugs Python Benchmark (jkoppel/QuixBugs - MIT License)');
+  lines.push(`# Provider / Model,${escapeCsvCell(`${summary.provider} / ${summary.model}`)}`);
+  lines.push(`# Programs Evaluated,${summary.totalEvaluated}`);
+  lines.push(`# Test-Passing Rate (Weighted),${(summary.weightedRepairRate * 100).toFixed(2)}%`);
+  lines.push(`# Test-Passing Rate (QUBO-SA),${(summary.quboRepairRate * 100).toFixed(2)}%`);
+  lines.push(`# Exact Reference Match Rate (Weighted),${(summary.weightedReferenceMatchRate * 100).toFixed(2)}%`);
+  lines.push(`# Exact Reference Match Rate (QUBO-SA),${(summary.quboReferenceMatchRate * 100).toFixed(2)}%`);
+  lines.push(`# QUBO Matches Exhaustive Rate,${(summary.quboExhaustiveMatchRate * 100).toFixed(2)}%`);
+  lines.push('');
+  lines.push(
+    [
+      'Program',
+      'Status',
+      'BuggyReproducedFailure',
+      'CandidatesGenerated',
+      'AnySyntaxValid',
+      'AnyTestsPassed',
+      'WeightedSelected',
+      'WeightedTestsPassed',
+      'WeightedMatchesReference',
+      'QuboSelected',
+      'QuboTestsPassed',
+      'QuboMatchesReference',
+      'QuboMatchesExhaustive',
+      'AlgorithmsAgree',
+      'LlmLatencyMs',
+      'TotalTimeMs',
+      'ErrorMessage',
+    ].join(',')
+  );
+
+  for (const r of summary.results) {
+    lines.push(
+      [
+        escapeCsvCell(r.name),
+        escapeCsvCell(r.status),
+        escapeCsvCell(r.buggyReproducedFailure),
+        escapeCsvCell(r.generatedCount),
+        escapeCsvCell(r.anySyntaxValid),
+        escapeCsvCell(r.anyTestsPassed),
+        escapeCsvCell(r.weightedSelectedId ?? 'None'),
+        escapeCsvCell(r.weightedTestsPassed),
+        escapeCsvCell(r.weightedMatchesReference),
+        escapeCsvCell(r.quboSelectedId ?? 'None'),
+        escapeCsvCell(r.quboTestsPassed),
+        escapeCsvCell(r.quboMatchesReference),
+        escapeCsvCell(r.quboMatchesExhaustive),
+        escapeCsvCell(r.algorithmsAgree),
+        escapeCsvCell(r.llmLatencyMs),
+        escapeCsvCell(r.processingTimeMs),
+        escapeCsvCell(r.errorMessage),
+      ].join(',')
+    );
+  }
+  return lines.join('\n');
+}
+
+export function downloadBenchmarkCsvReport(summary: BenchmarkSummary): void {
+  const csv = generateBenchmarkCsvReport(summary);
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `qrepair-quixbugs-benchmark-${summary.executedAt.slice(0, 10)}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export function buildBenchmarkPdfDocument(summary: BenchmarkSummary): jsPDF {
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const margin = 40;
+  let y = 46;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(24, 24, 27);
+  doc.text('QRepair Lab — QuixBugs Benchmark Evaluation Report', margin, y);
+  y += 16;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(82, 82, 91);
+  doc.text('Dataset: jkoppel/QuixBugs Python Benchmark (MIT License, 40 programs total)', margin, y);
+  y += 18;
+
+  const totalCandidatesGen = summary.results.reduce((acc, r) => acc + r.generatedCount, 0);
+  const successfulRepairs =
+    summary.successfulRepairs ?? summary.results.filter((r) => r.quboTestsPassed).length;
+  const failedRepairs = summary.totalEvaluated - successfulRepairs;
+  const agreementRate =
+    summary.algorithmAgreementRate !== undefined
+      ? `${(summary.algorithmAgreementRate * 100).toFixed(1)}%`
+      : 'N/A';
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 4 },
+    headStyles: { fillColor: [30, 64, 175] },
+    head: [['Metric', 'Measured Value']],
+    body: [
+      ['Evaluation Date', summary.executedAt],
+      ['LLM Provider / Model', `${summary.provider} / ${summary.model}`],
+      ['Programs Evaluated', `${summary.totalEvaluated}`],
+      ['Total Candidates Generated', `${totalCandidatesGen}`],
+      ['Successful Repairs (QUBO-SA Tests Pass)', `${successfulRepairs} / ${summary.totalEvaluated}`],
+      ['Failed Repairs', `${failedRepairs} / ${summary.totalEvaluated}`],
+      ['Test-Passing Rate (Any Candidate)', `${(summary.testPassRate * 100).toFixed(1)}%`],
+      ['Weighted Ranking Test-Pass Rate', `${(summary.weightedRepairRate * 100).toFixed(1)}%`],
+      ['QUBO-SA Test-Pass Rate', `${(summary.quboRepairRate * 100).toFixed(1)}%`],
+      ['Exact Reference Match Rate (Weighted)', `${(summary.weightedReferenceMatchRate * 100).toFixed(1)}%`],
+      ['Exact Reference Match Rate (QUBO-SA)', `${(summary.quboReferenceMatchRate * 100).toFixed(1)}%`],
+      ['Algorithm Agreement Rate', agreementRate],
+      ['QUBO = Exhaustive Search Rate', `${(summary.quboExhaustiveMatchRate * 100).toFixed(1)}%`],
+      ['Average Execution Time', `${summary.averageProcessingTimeMs} ms`],
+    ],
+  });
+
+  y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 18;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(24, 24, 27);
+  doc.text('Individual Program Results', margin, y);
+  y += 10;
+
+  autoTable(doc, {
+    startY: y,
+    margin: { left: margin, right: margin },
+    theme: 'striped',
+    styles: { fontSize: 7.5, cellPadding: 3 },
+    headStyles: { fillColor: [24, 24, 27] },
+    head: [['Program', 'Status', 'Gen', 'Weighted (Test/Ref)', 'QUBO (Test/Ref)', 'SA=Exh', 'Time']],
+    body: summary.results.map((r) => [
+      r.name,
+      r.status,
+      `${r.generatedCount}`,
+      `${r.weightedTestsPassed ? 'Pass' : 'Fail'} / ${r.weightedMatchesReference ? 'Exact' : 'Diff'}`,
+      `${r.quboTestsPassed ? 'Pass' : 'Fail'} / ${r.quboMatchesReference ? 'Exact' : 'Diff'}`,
+      r.quboMatchesExhaustive ? 'Yes' : 'No',
+      `${r.processingTimeMs} ms`,
+    ]),
+  });
+
+  return doc;
+}
+
+export function downloadBenchmarkPdfReport(summary: BenchmarkSummary): void {
+  const doc = buildBenchmarkPdfDocument(summary);
+  doc.save(`qrepair-quixbugs-benchmark-${summary.executedAt.slice(0, 10)}.pdf`);
 }

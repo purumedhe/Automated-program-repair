@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Play,
   Upload,
@@ -15,6 +15,10 @@ import {
   XCircle,
   Scale,
   Cpu,
+  PlugZap,
+  RotateCcw,
+  Square,
+  Loader2,
 } from 'lucide-react';
 import type {
   AppRoute,
@@ -23,12 +27,19 @@ import type {
   BugAnalysisResult,
   LLMProviderId,
   ProviderMetadata,
+  ProviderTestResult,
   RepairSession,
 } from '../types';
 import { SAMPLE_BUG_CASES } from '../data/sampleBugs';
 import { analyzePythonBug } from '../lib/bugAnalyzer';
-import { runAutomatedRepairPipeline, type PipelineProgress } from '../lib/pipeline';
-import { ApiClientError } from '../lib/apiClient';
+import {
+  INITIAL_PIPELINE_STEPS,
+  runAutomatedRepairPipeline,
+  type PipelineStepState,
+} from '../lib/pipeline';
+import { ApiClientError, testProviderConnection } from '../lib/apiClient';
+import { isLocalLoopbackUrl, testLocalBrowserEndpoint } from '../lib/localLlmClient';
+import { sharedPyodideClient } from '../lib/pyodideClient';
 import {
   downloadMarkdownReport,
   downloadPdfReport,
@@ -72,18 +83,29 @@ export const NewRepair: React.FC<NewRepairProps> = ({
   const [testCases, setTestCases] = useState(
     initialDraft?.testCases ?? SAMPLE_BUG_CASES[1].testCases
   );
-  const [selectedProvider, setSelectedProvider] = useState<LLMProviderId>(settings.provider);
+  const [selectedProvider, setSelectedProvider] = useState<LLMProviderId>(
+    settings.enterpriseMode ? 'custom' : settings.provider
+  );
   const [selectedModel, setSelectedModel] = useState<string>(settings.model);
   const [customModelMode, setCustomModelMode] = useState(false);
+  const [candidateCount, setCandidateCount] = useState<number>(
+    settings.defaultCandidateCount || 5
+  );
+
+  const [dragActive, setDragActive] = useState(false);
+  const [testingConn, setTestingConn] = useState(false);
+  const [connStatus, setConnStatus] = useState<ProviderTestResult | null>(null);
 
   const [preAnalysis, setPreAnalysis] = useState<BugAnalysisResult | null>(null);
   const [analyzingOnly, setAnalyzingOnly] = useState(false);
 
   const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState<PipelineProgress | null>(null);
+  const [steps, setSteps] = useState<PipelineStepState[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [completedSession, setCompletedSession] = useState<RepairSession | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const abortCtrlRef = useRef<AbortController | null>(null);
 
   const activeProviderMeta = providers.find((p) => p.id === selectedProvider);
   const effectiveModel =
@@ -93,7 +115,10 @@ export const NewRepair: React.FC<NewRepairProps> = ({
       ? selectedModel
       : activeProviderMeta.defaultModel;
 
+  const isLocalCustom =
+    selectedProvider === 'custom' && isLocalLoopbackUrl(settings.customBaseUrl);
   const hasKeyAvailable =
+    isLocalCustom ||
     !activeProviderMeta?.requiresKey ||
     Boolean(activeProviderMeta?.serverKeyConfigured) ||
     Boolean(userApiKeys[selectedProvider]);
@@ -101,6 +126,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
   const handleProviderChange = (provId: LLMProviderId) => {
     setSelectedProvider(provId);
     setCustomModelMode(false);
+    setConnStatus(null);
     const meta = providers.find((p) => p.id === provId);
     if (meta?.defaultModel) {
       setSelectedModel(meta.defaultModel);
@@ -118,9 +144,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
     setErrorBanner(null);
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const readPythonFile = (file: File) => {
     if (file.size > 32 * 1024) {
       setErrorBanner('Uploaded Python file exceeds the 32 KB safety size limit.');
       return;
@@ -134,6 +158,36 @@ export const NewRepair: React.FC<NewRepairProps> = ({
       setErrorBanner(null);
     };
     reader.readAsText(file);
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) readPythonFile(file);
+  };
+
+  const handleDropFile = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) readPythonFile(file);
+  };
+
+  const handleTestConnection = async () => {
+    setTestingConn(true);
+    setErrorBanner(null);
+    try {
+      const key = userApiKeys[selectedProvider];
+      const res = isLocalCustom
+        ? await testLocalBrowserEndpoint(settings.customBaseUrl, key)
+        : await testProviderConnection({
+            provider: selectedProvider,
+            userApiKey: key,
+            customBaseUrl: selectedProvider === 'custom' ? settings.customBaseUrl : undefined,
+          });
+      setConnStatus(res);
+    } finally {
+      setTestingConn(false);
+    }
   };
 
   const handlePreAnalyze = async () => {
@@ -159,12 +213,10 @@ export const NewRepair: React.FC<NewRepairProps> = ({
     setErrorBanner(null);
     setCompletedSession(null);
     setRunning(true);
-    setProgress({
-      stage: 'analyzing_bug',
-      label: 'Starting Repair Pipeline',
-      detail: 'Initializing Pyodide Web Worker and static analysis...',
-      percent: 5,
-    });
+    setSteps(INITIAL_PIPELINE_STEPS.map((s) => ({ ...s })));
+
+    const ctrl = new AbortController();
+    abortCtrlRef.current = ctrl;
 
     try {
       const session = await runAutomatedRepairPipeline({
@@ -174,10 +226,12 @@ export const NewRepair: React.FC<NewRepairProps> = ({
         testCases,
         provider: selectedProvider,
         model: effectiveModel,
+        candidateCount,
         userApiKey: userApiKeys[selectedProvider],
         settings,
         authUser,
-        onProgress: setProgress,
+        signal: ctrl.signal,
+        onStepsUpdate: setSteps,
       });
       setPreAnalysis(session.bugAnalysis);
       setCompletedSession(session);
@@ -192,7 +246,13 @@ export const NewRepair: React.FC<NewRepairProps> = ({
       }
     } finally {
       setRunning(false);
+      abortCtrlRef.current = null;
     }
+  };
+
+  const handleCancelRepair = () => {
+    abortCtrlRef.current?.abort();
+    sharedPyodideClient.terminate();
   };
 
   const selectedCandidate = completedSession?.candidates.find(
@@ -206,6 +266,38 @@ export const NewRepair: React.FC<NewRepairProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const connectionBadge = connStatus ? (
+    <StatusBadge
+      variant={
+        connStatus.ok
+          ? 'success'
+          : connStatus.status === 'rate_limited'
+            ? 'warning'
+            : connStatus.status === 'not_configured'
+              ? 'neutral'
+              : 'error'
+      }
+    >
+      {connStatus.status === 'connected'
+        ? `Connected (${connStatus.latencyMs} ms)`
+        : connStatus.status === 'invalid_key'
+          ? 'Invalid API Key'
+          : connStatus.status === 'rate_limited'
+            ? 'Rate Limited'
+            : connStatus.status === 'not_configured'
+              ? 'Not Configured'
+              : 'Connection Failed'}
+    </StatusBadge>
+  ) : (
+    <StatusBadge variant={hasKeyAvailable ? 'info' : 'neutral'}>
+      {isLocalCustom
+        ? 'Local Browser Endpoint'
+        : hasKeyAvailable
+          ? 'Configured'
+          : 'Not Configured'}
+    </StatusBadge>
+  );
+
   return (
     <div className="space-y-6">
       {/* Submission Card */}
@@ -214,7 +306,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
           <div>
             <h2 className="text-base font-bold text-zinc-900">Submit Buggy Python Code</h2>
             <p className="text-xs text-zinc-500">
-              Choose a preset bug or upload a `.py` file, then generate 5 validated repair patches.
+              Load a sample preset, drag-and-drop a `.py` file, or paste code and automated tests.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -244,9 +336,9 @@ export const NewRepair: React.FC<NewRepairProps> = ({
           </div>
         </div>
 
-        {/* Title & Provider Row */}
-        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div>
+        {/* Title, Provider, Model, Candidate Count */}
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-12">
+          <div className="md:col-span-4">
             <label className="block text-xs font-medium text-zinc-700">Session Title</label>
             <input
               type="text"
@@ -257,29 +349,26 @@ export const NewRepair: React.FC<NewRepairProps> = ({
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-zinc-700">
-              Free-Tier LLM Provider
-            </label>
+          <div className="md:col-span-3">
+            <label className="block text-xs font-medium text-zinc-700">LLM Provider</label>
             <select
               value={selectedProvider}
               onChange={(e) => handleProviderChange(e.target.value as LLMProviderId)}
               className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-[#1e40af] focus:outline-none"
             >
               {providers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}{' '}
-                  {p.serverKeyConfigured
-                    ? '(Server Ready)'
-                    : userApiKeys[p.id]
-                      ? '(Session Key)'
-                      : ''}
+                <option
+                  key={p.id}
+                  value={p.id}
+                  disabled={settings.enterpriseMode && p.id !== 'custom'}
+                >
+                  {p.name}
                 </option>
               ))}
             </select>
           </div>
 
-          <div>
+          <div className="md:col-span-3">
             <label className="block text-xs font-medium text-zinc-700">Model</label>
             <select
               value={customModelMode ? '__custom__' : effectiveModel}
@@ -310,31 +399,73 @@ export const NewRepair: React.FC<NewRepairProps> = ({
               />
             )}
           </div>
+
+          <div className="md:col-span-2">
+            <label className="block text-xs font-medium text-zinc-700" htmlFor="cand-count">
+              Candidates
+            </label>
+            <select
+              id="cand-count"
+              value={candidateCount}
+              onChange={(e) => setCandidateCount(Number(e.target.value))}
+              className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm tabular-nums focus:border-[#1e40af] focus:outline-none"
+            >
+              {[1, 2, 3, 4, 5].map((n) => (
+                <option key={n} value={n}>
+                  {n} {n === 5 ? '(Default)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        {!hasKeyAvailable && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-            <span>
-              No API key configured for <strong>{activeProviderMeta?.name}</strong>. Add a
-              free-tier key in Settings or set{' '}
-              <code className="font-mono">{activeProviderMeta?.keyEnvVar}</code> on the server.
-            </span>
+        {/* Connection Status Bar */}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#e5e2dc] bg-[#faf9f6] px-3.5 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-zinc-600">Connection Status:</span>
+            {connectionBadge}
+            {connStatus && !connStatus.ok && (
+              <span className="text-rose-700">{connStatus.message}</span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onNavigate('settings')}
-              className="font-semibold text-amber-950 underline hover:no-underline"
+              disabled={testingConn || running}
+              onClick={handleTestConnection}
+              className="inline-flex items-center gap-1 rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-semibold text-zinc-700 hover:bg-stone-50 disabled:opacity-50"
             >
-              Open Settings →
+              <PlugZap className="h-3.5 w-3.5 text-blue-700" />
+              {testingConn ? 'Testing...' : 'Test Connection'}
             </button>
+            {!hasKeyAvailable && (
+              <button
+                type="button"
+                onClick={() => onNavigate('settings')}
+                className="font-semibold text-blue-700 underline hover:no-underline"
+              >
+                Configure Key →
+              </button>
+            )}
           </div>
-        )}
+        </div>
 
-        {/* Code Editors */}
+        {/* Code Editors with Drag-and-Drop */}
         <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div>
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={handleDropFile}
+            className={`rounded-lg transition ${
+              dragActive ? 'ring-2 ring-[#1e40af] ring-offset-2' : ''
+            }`}
+          >
             <div className="mb-1.5 flex items-center justify-between">
               <label className="text-xs font-semibold text-zinc-700">
-                Buggy Python Source Code
+                Buggy Python Source Code (Drop `.py` file here)
               </label>
               <span className="text-[11px] text-zinc-400">Max 32 KB</span>
             </div>
@@ -378,13 +509,14 @@ export const NewRepair: React.FC<NewRepairProps> = ({
           </div>
         </div>
 
-        {/* Footer Actions + Concise Privacy Note */}
+        {/* Action Row */}
         <div className="mt-5 flex flex-col justify-between gap-3 border-t border-[#e5e2dc] pt-4 sm:flex-row sm:items-center">
           <div className="flex items-start gap-2 text-[11px] text-zinc-500">
             <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-blue-700" />
             <span>
-              Code is sent to <strong>{activeProviderMeta?.name || selectedProvider}</strong> for
-              patch generation (avoid secrets). Tests run locally in an isolated Pyodide Web Worker.
+              {isLocalCustom
+                ? `Code stays local and is sent directly from your browser to ${settings.customBaseUrl}.`
+                : `Code is sent to ${activeProviderMeta?.name || selectedProvider} for patch generation (do not submit secrets).`}
             </span>
           </div>
 
@@ -399,43 +531,87 @@ export const NewRepair: React.FC<NewRepairProps> = ({
               {analyzingOnly ? 'Analyzing...' : 'Pre-Analyze Bug'}
             </button>
 
-            <button
-              type="button"
-              disabled={running}
-              onClick={handleRunRepair}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#1e40af] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#1e3a8a] disabled:opacity-60"
-            >
-              <Play className="h-4 w-4" />
-              {running ? 'Running Pipeline...' : 'Generate & Optimize Repairs'}
-            </button>
+            {running ? (
+              <button
+                type="button"
+                onClick={handleCancelRepair}
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-rose-700"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Cancel Repair
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleRunRepair}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#1e40af] px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-[#1e3a8a]"
+              >
+                <Play className="h-4 w-4" />
+                Generate & Optimize Repairs
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Progress Bar */}
-        {running && progress && (
-          <div className="mt-4 rounded-lg border border-blue-200 bg-blue-50/70 p-4">
-            <div className="flex items-center justify-between text-xs font-semibold text-blue-950">
-              <span>{progress.label}</span>
-              <span className="tabular-nums">{progress.percent}%</span>
+        {/* Real 9-Step Workflow Progress */}
+        {steps.length > 0 && (running || errorBanner) && (
+          <div className="mt-4 rounded-xl border border-[#e5e2dc] bg-[#faf9f6] p-4">
+            <div className="mb-2.5 text-xs font-bold uppercase tracking-wider text-zinc-600">
+              Repair Pipeline Progress
             </div>
-            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-blue-100">
-              <div
-                className="h-full rounded-full bg-[#1e40af] transition-all duration-300"
-                style={{ width: `${progress.percent}%` }}
-              />
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {steps.map((step) => (
+                <div
+                  key={step.stepNumber}
+                  className={`rounded-lg border px-3 py-2 text-xs ${
+                    step.status === 'completed'
+                      ? 'border-teal-200 bg-teal-50/70 text-teal-950'
+                      : step.status === 'running'
+                        ? 'border-blue-300 bg-blue-50 text-blue-950'
+                        : step.status === 'failed' || step.status === 'cancelled'
+                          ? 'border-rose-200 bg-rose-50 text-rose-900'
+                          : 'border-stone-200 bg-white text-zinc-500'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    {step.status === 'completed' ? (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-teal-700" />
+                    ) : step.status === 'running' ? (
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-700" />
+                    ) : step.status === 'failed' || step.status === 'cancelled' ? (
+                      <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-600" />
+                    ) : (
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-stone-300" />
+                    )}
+                    <span className="truncate">{step.label}</span>
+                  </div>
+                  <div className="mt-1 truncate text-[11px] opacity-85" title={step.detail}>
+                    {step.detail}
+                  </div>
+                </div>
+              ))}
             </div>
-            <p className="mt-1.5 text-xs text-blue-900">{progress.detail}</p>
           </div>
         )}
 
-        {/* Error Banner */}
+        {/* Error Banner with Retry Failed Generation */}
         {errorBanner && (
-          <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-            <div>
-              <div className="font-semibold">Repair Execution Error</div>
-              <div className="mt-0.5">{errorBanner}</div>
+          <div className="mt-4 flex flex-col justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900 sm:flex-row sm:items-center">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div>
+                <div className="font-semibold">Repair Execution Error</div>
+                <div className="mt-0.5">{errorBanner}</div>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={handleRunRepair}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-rose-700 px-3 py-1.5 font-semibold text-white hover:bg-rose-800"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Retry Failed Generation
+            </button>
           </div>
         )}
       </div>
@@ -501,10 +677,9 @@ export const NewRepair: React.FC<NewRepairProps> = ({
         </div>
       )}
 
-      {/* Visual Results Spotlight + All-Patch Comparison Matrix */}
+      {/* Results Spotlight + All-Patch Comparison Matrix */}
       {completedSession && (
         <div className="space-y-5">
-          {/* Winning Patch & Justification Card */}
           <div className="rounded-xl border border-[#e5e2dc] bg-white p-6 shadow-xs">
             <div className="flex flex-col justify-between gap-4 border-b border-[#e5e2dc] pb-4 md:flex-row md:items-center">
               <div className="flex items-start gap-3">
@@ -522,7 +697,7 @@ export const NewRepair: React.FC<NewRepairProps> = ({
                   <p className="mt-0.5 text-xs text-zinc-500">
                     {completedSession.generatedCount} of {completedSession.requestedCount}{' '}
                     candidates generated via {completedSession.provider}/{completedSession.model}{' '}
-                    in {completedSession.llmLatencyMs} ms
+                    in {completedSession.totalPipelineMs ?? completedSession.llmLatencyMs} ms
                   </p>
                 </div>
               </div>
@@ -571,7 +746,6 @@ export const NewRepair: React.FC<NewRepairProps> = ({
               </div>
             </div>
 
-            {/* Selection Justification + Algorithm Agreement Strip */}
             <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="rounded-lg border border-teal-200 bg-teal-50/50 p-4 text-xs text-zinc-800 lg:col-span-2">
                 <div className="font-semibold text-teal-900">
@@ -617,7 +791,6 @@ export const NewRepair: React.FC<NewRepairProps> = ({
             )}
           </div>
 
-          {/* All 5 Patches Side-by-Side Comparison + Diff + Justification */}
           <PatchComparisonMatrix session={completedSession} />
         </div>
       )}

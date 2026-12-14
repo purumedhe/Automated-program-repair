@@ -83,6 +83,10 @@ export class PyodideWorkerClient {
     });
   }
 
+  public terminate(): void {
+    this.resetWorker('Validation cancelled by user.');
+  }
+
   async warmup(timeoutMs = 25_000): Promise<boolean> {
     if (this.ready) return true;
     await this.callWorker('init', {}, timeoutMs);

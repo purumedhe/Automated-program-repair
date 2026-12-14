@@ -529,6 +529,10 @@ def validate_candidate(candidate_code, original_functions_json, test_code=''):
             })
         finally:
             sys.stdout = old_stdout
+            try:
+                ns.clear()
+            except Exception:
+                pass
 
     total_tests = len(test_results)
     passed_tests = sum(1 for r in test_results if r['passed'])
@@ -594,20 +598,36 @@ self.onmessage = async (event) => {
     }
 
     if (action === 'analyze') {
-      py.globals.set('_apr_src', payload.sourceCode || '');
+      const src = payload.sourceCode || '';
+      if (src.length > 32768) {
+        self.postMessage({ id, ok: false, error: 'Source code exceeds 32 KB limit.' });
+        return;
+      }
+      py.globals.set('_apr_src', src);
       py.globals.set('_apr_err', payload.errorMessage || '');
       const raw = await py.runPythonAsync('analyze_bug(_apr_src, _apr_err)');
+      py.globals.delete('_apr_src');
+      py.globals.delete('_apr_err');
       self.postMessage({ id, ok: true, result: JSON.parse(raw) });
       return;
     }
 
     if (action === 'validate') {
-      py.globals.set('_apr_cand', payload.candidateCode || '');
+      const cand = payload.candidateCode || '';
+      const tests = payload.testCode || '';
+      if (cand.length > 32768 || tests.length > 24576) {
+        self.postMessage({ id, ok: false, error: 'Input exceeds worker size limits.' });
+        return;
+      }
+      py.globals.set('_apr_cand', cand);
       py.globals.set('_apr_orig_funcs', JSON.stringify(payload.originalFunctions || []));
-      py.globals.set('_apr_tests', payload.testCode || '');
+      py.globals.set('_apr_tests', tests);
       const raw = await py.runPythonAsync(
         'validate_candidate(_apr_cand, _apr_orig_funcs, _apr_tests)'
       );
+      py.globals.delete('_apr_cand');
+      py.globals.delete('_apr_orig_funcs');
+      py.globals.delete('_apr_tests');
       self.postMessage({ id, ok: true, result: JSON.parse(raw) });
       return;
     }

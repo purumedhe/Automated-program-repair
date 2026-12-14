@@ -6,28 +6,35 @@ import type {
   LLMProviderId,
   RepairSession,
 } from '../types';
-import { requestCandidatePatches } from './apiClient';
+import { ApiClientError, requestCandidatePatches } from './apiClient';
 import { analyzePythonBug } from './bugAnalyzer';
 import { buildAlgorithmComparison, buildCandidateExplanation } from './explainability';
+import { isLocalLoopbackUrl, requestLocalBrowserCandidates } from './localLlmClient';
 import { sharedPyodideClient } from './pyodideClient';
 import { solveQuboSelection } from './qubo';
 import { rankCandidatesWeighted } from './ranking';
 import { saveRepairSession } from './storage';
 
-export type PipelineStageId =
-  | 'analyzing_bug'
-  | 'generating_candidates'
-  | 'validating_candidates'
-  | 'ranking_weighted'
-  | 'optimizing_qubo'
-  | 'saving_session';
+export type PipelineStepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
 
-export interface PipelineProgress {
-  stage: PipelineStageId;
+export interface PipelineStepState {
+  stepNumber: number;
   label: string;
   detail: string;
-  percent: number;
+  status: PipelineStepStatus;
 }
+
+export const INITIAL_PIPELINE_STEPS: PipelineStepState[] = [
+  { stepNumber: 1, label: 'STEP 1 – Analyzing Source Code', detail: 'Pending', status: 'pending' },
+  { stepNumber: 2, label: 'STEP 2 – Generating Candidate Patches', detail: 'Pending', status: 'pending' },
+  { stepNumber: 3, label: 'STEP 3 – Syntax Validation', detail: 'Pending', status: 'pending' },
+  { stepNumber: 4, label: 'STEP 4 – AST Validation', detail: 'Pending', status: 'pending' },
+  { stepNumber: 5, label: 'STEP 5 – Static Analysis', detail: 'Pending', status: 'pending' },
+  { stepNumber: 6, label: 'STEP 6 – Test Execution', detail: 'Pending', status: 'pending' },
+  { stepNumber: 7, label: 'STEP 7 – Weighted-Score Ranking', detail: 'Pending', status: 'pending' },
+  { stepNumber: 8, label: 'STEP 8 – QUBO Optimization', detail: 'Pending', status: 'pending' },
+  { stepNumber: 9, label: 'STEP 9 – Final Patch Selection', detail: 'Pending', status: 'pending' },
+];
 
 export async function runAutomatedRepairPipeline(params: {
   title: string;
@@ -36,49 +43,127 @@ export async function runAutomatedRepairPipeline(params: {
   testCases: string;
   provider: LLMProviderId;
   model: string;
+  candidateCount?: number;
   userApiKey?: string;
   settings: AppSettings;
   authUser?: AuthUser | null;
-  onProgress?: (progress: PipelineProgress) => void;
+  signal?: AbortSignal;
+  onStepsUpdate?: (steps: PipelineStepState[]) => void;
 }): Promise<RepairSession> {
-  const { onProgress } = params;
+  const pipelineStarted = performance.now();
+  const candidateCount = Math.min(
+    5,
+    Math.max(1, Math.floor(params.candidateCount ?? params.settings.defaultCandidateCount ?? 5))
+  );
 
-  onProgress?.({
-    stage: 'analyzing_bug',
-    label: 'Module 1: Analyzing Buggy Python Code',
-    detail: 'Parsing AST, identifying syntax issues, symbols, and traceback location in Pyodide worker...',
-    percent: 15,
-  });
+  // Enforce Enterprise / Private Mode guard
+  if (params.settings.enterpriseMode && params.provider !== 'custom') {
+    throw new ApiClientError(
+      'Enterprise / Private Processing Mode is enabled: external public cloud LLM providers are blocked. Switch to Custom OpenAI-Compatible in Settings or disable Enterprise Mode.',
+      403,
+      'ENTERPRISE_MODE_BLOCKED'
+    );
+  }
+
+  const steps: PipelineStepState[] = INITIAL_PIPELINE_STEPS.map((s) => ({ ...s }));
+  const emit = () => params.onStepsUpdate?.(steps.map((s) => ({ ...s })));
+  const setStep = (num: number, status: PipelineStepStatus, detail: string) => {
+    const idx = steps.findIndex((s) => s.stepNumber === num);
+    if (idx !== -1) {
+      steps[idx] = { ...steps[idx], status, detail };
+      emit();
+    }
+  };
+  const throwIfCancelled = () => {
+    if (params.signal?.aborted) {
+      throw new ApiClientError('Repair cancelled by user.', 499, 'CANCELLED');
+    }
+  };
+
+  // STEP 1: Analyze Source Code
+  throwIfCancelled();
+  setStep(1, 'running', 'Parsing Python AST, symbols, and error context...');
   const bugAnalysis = await analyzePythonBug(params.sourceCode, params.errorMessage);
   const originalFunctions = bugAnalysis.functions.map((f) => f.name);
+  setStep(
+    1,
+    'completed',
+    `${bugAnalysis.analyzerEngine}: ${bugAnalysis.functions.length} function(s), ${bugAnalysis.syntaxErrors.length} syntax issue(s).`
+  );
 
-  onProgress?.({
-    stage: 'generating_candidates',
-    label: 'Module 2: Generating Candidate Repairs via LLM',
-    detail: `Requesting 5 structured candidate patches from ${params.provider} (${params.model})...`,
-    percent: 35,
-  });
-  const llmResult = await requestCandidatePatches({
-    sourceCode: params.sourceCode,
-    errorMessage: params.errorMessage,
-    testCases: params.testCases,
-    bugAnalysis,
-    provider: params.provider,
-    model: params.model,
-    candidateCount: 5,
-    userApiKey: params.userApiKey,
-    customBaseUrl: params.settings.customBaseUrl,
-  });
+  // STEP 2: Generate Candidate Patches
+  throwIfCancelled();
+  const useBrowserDirectLocal =
+    params.provider === 'custom' && isLocalLoopbackUrl(params.settings.customBaseUrl);
+  setStep(
+    2,
+    'running',
+    useBrowserDirectLocal
+      ? `Connecting directly from browser to local LLM (${params.model}) for ${candidateCount} candidate(s)...`
+      : `Requesting ${candidateCount} candidate(s) from ${params.provider} (${params.model})...`
+  );
 
+  let llmResult;
+  try {
+    llmResult = useBrowserDirectLocal
+      ? await requestLocalBrowserCandidates({
+          baseUrl: params.settings.customBaseUrl,
+          model: params.model,
+          sourceCode: params.sourceCode,
+          errorMessage: params.errorMessage,
+          testCases: params.testCases,
+          bugAnalysis,
+          candidateCount,
+          apiKey: params.userApiKey,
+          signal: params.signal,
+        })
+      : await requestCandidatePatches({
+          sourceCode: params.sourceCode,
+          errorMessage: params.errorMessage,
+          testCases: params.testCases,
+          bugAnalysis,
+          provider: params.provider,
+          model: params.model,
+          candidateCount,
+          userApiKey: params.userApiKey,
+          customBaseUrl: params.settings.customBaseUrl,
+          signal: params.signal,
+        });
+  } catch (err) {
+    const cancelled = err instanceof ApiClientError && err.code === 'CANCELLED';
+    setStep(
+      2,
+      cancelled ? 'cancelled' : 'failed',
+      err instanceof Error ? err.message : 'Candidate generation failed.'
+    );
+    throw err;
+  }
+
+  setStep(
+    2,
+    'completed',
+    `Generated ${llmResult.generatedCount} of ${llmResult.requestedCount} candidate(s) in ${llmResult.latencyMs} ms.`
+  );
+
+  // STEPS 3–6: Multi-Stage Validation in isolated Pyodide Web Worker
   const validations: CandidateValidationResult[] = [];
-  for (let i = 0; i < llmResult.candidates.length; i++) {
+  const totalCands = llmResult.candidates.length;
+  setStep(3, 'running', `Checking syntax for ${totalCands} candidate(s)...`);
+  setStep(4, 'running', `Checking AST structure for ${totalCands} candidate(s)...`);
+  setStep(5, 'running', `Running static checks for ${totalCands} candidate(s)...`);
+  setStep(
+    6,
+    'running',
+    params.testCases.trim()
+      ? `Running test suite across ${totalCands} candidate(s)...`
+      : 'No test suite supplied (skipping dynamic execution).'
+  );
+
+  for (let i = 0; i < totalCands; i++) {
+    throwIfCancelled();
     const cand = llmResult.candidates[i];
-    onProgress?.({
-      stage: 'validating_candidates',
-      label: `Module 3: Multi-Stage Validation (${i + 1}/${llmResult.candidates.length})`,
-      detail: `Running Syntax, AST, Static Analysis & Pyodide Worker tests for ${cand.candidateId}...`,
-      percent: 45 + Math.round(((i + 1) / Math.max(1, llmResult.candidates.length)) * 30),
-    });
+    const progressLabel = `Validating ${cand.candidateId} (${i + 1}/${totalCands})...`;
+    setStep(3, 'running', progressLabel);
     const val = await sharedPyodideClient.validateCandidate(
       cand,
       params.sourceCode,
@@ -89,29 +174,56 @@ export async function runAutomatedRepairPipeline(params: {
     validations.push(val);
   }
 
-  onProgress?.({
-    stage: 'ranking_weighted',
-    label: 'Module 4: Weighted-Score Ranking',
-    detail: 'Computing weighted criteria scores with strict eligibility gating...',
-    percent: 82,
-  });
-  const weightedRanking = rankCandidatesWeighted(validations, params.settings.scoringWeights);
+  const syntaxPassCount = validations.filter((v) => v.syntax.passed).length;
+  const astPassCount = validations.filter((v) => v.ast.passed).length;
+  const staticCleanCount = validations.filter((v) => v.staticAnalysis.passed).length;
+  const testPassCount = validations.filter(
+    (v) => v.testing.executed && v.testing.passedAll && !v.testing.runtimeError
+  ).length;
 
-  onProgress?.({
-    stage: 'optimizing_qubo',
-    label: 'Module 5 & 6: QUBO Simulated Annealing & Exhaustive Verification',
-    detail: 'Formulating QUBO matrix Q and running Classical Simulated Annealing...',
-    percent: 90,
-  });
+  setStep(3, 'completed', `${syntaxPassCount}/${totalCands} passed Python syntax check.`);
+  setStep(4, 'completed', `${astPassCount}/${totalCands} passed AST scope & structure check.`);
+  setStep(5, 'completed', `${staticCleanCount}/${totalCands} passed static analysis without errors.`);
+  setStep(
+    6,
+    'completed',
+    params.testCases.trim()
+      ? `${testPassCount}/${totalCands} passed all test cases.`
+      : 'No test cases provided.'
+  );
+
+  // STEP 7: Weighted-Score Ranking
+  throwIfCancelled();
+  setStep(7, 'running', 'Computing weighted scores with hard eligibility gating...');
+  const weightedRanking = rankCandidatesWeighted(validations, params.settings.scoringWeights);
+  setStep(
+    7,
+    'completed',
+    weightedRanking.selectedCandidateId
+      ? `Top ranked eligible candidate: ${weightedRanking.selectedCandidateId}.`
+      : 'No candidate passed eligibility gates.'
+  );
+
+  // STEP 8: QUBO Optimization
+  throwIfCancelled();
+  setStep(8, 'running', 'Building QUBO matrix Q and running Classical Simulated Annealing...');
   const quboResult = solveQuboSelection(
     llmResult.candidates,
     validations,
     params.settings.quboParams
   );
+  setStep(
+    8,
+    'completed',
+    quboResult.simulatedAnnealing.selectedCandidateId
+      ? `SA selected ${quboResult.simulatedAnnealing.selectedCandidateId} (E=${quboResult.simulatedAnnealing.objectiveEnergy.toFixed(3)}, matches exhaustive: ${quboResult.saMatchesExhaustive ? 'Yes' : 'No'}).`
+      : 'Energy minimum is zero vector (no eligible repair).'
+  );
 
+  // STEP 9: Final Patch Selection & Persistence
+  throwIfCancelled();
+  setStep(9, 'running', 'Synthesizing explainability justification & saving session...');
   const comparison = buildAlgorithmComparison(weightedRanking, quboResult);
-
-  // Prefer QUBO-SA selection when valid; otherwise weighted selection if valid; else null
   const finalSelectedCandidateId =
     quboResult.simulatedAnnealing.selectedCandidateId ?? weightedRanking.selectedCandidateId;
   const finalStatus = finalSelectedCandidateId ? 'REPAIR_FOUND' : 'NO_RELIABLE_REPAIR';
@@ -153,13 +265,11 @@ export async function runAutomatedRepairPipeline(params: {
       `Selected patch ${selectedCand.candidateId} has ${selectedCand.validation.staticAnalysis.warningCount} static analysis warning(s).`
     );
   }
+  if (!params.settings.persistHistory) {
+    remainingWarnings.push('Persistent history is disabled in Settings; this session is kept in memory only.');
+  }
 
-  onProgress?.({
-    stage: 'saving_session',
-    label: 'Saving Repair Session',
-    detail: 'Persisting diagnostic results to local storage / configured backend...',
-    percent: 97,
-  });
+  const totalPipelineMs = Math.round(performance.now() - pipelineStarted);
 
   const session: RepairSession = {
     id: crypto.randomUUID(),
@@ -175,6 +285,7 @@ export async function runAutomatedRepairPipeline(params: {
     requestedCount: llmResult.requestedCount,
     generatedCount: llmResult.generatedCount,
     llmLatencyMs: llmResult.latencyMs,
+    totalPipelineMs,
     llmWarnings: llmResult.warnings,
     bugAnalysis,
     candidates: evaluatedCandidates,
@@ -188,18 +299,21 @@ export async function runAutomatedRepairPipeline(params: {
     storageBackend: 'localStorage',
   };
 
-  const saved = await saveRepairSession(session, params.settings, params.authUser ?? null);
-  session.storageBackend = saved.backend;
-  if (saved.warning) {
-    session.remainingWarnings.push(saved.warning);
+  if (params.settings.persistHistory) {
+    const saved = await saveRepairSession(session, params.settings, params.authUser ?? null);
+    session.storageBackend = saved.backend;
+    if (saved.warning) {
+      session.remainingWarnings.push(saved.warning);
+    }
   }
 
-  onProgress?.({
-    stage: 'saving_session',
-    label: 'Complete',
-    detail: 'Repair pipeline finished.',
-    percent: 100,
-  });
+  setStep(
+    9,
+    'completed',
+    finalSelectedCandidateId
+      ? `Completed in ${totalPipelineMs} ms — selected ${finalSelectedCandidateId}.`
+      : `Completed in ${totalPipelineMs} ms — No Reliable Repair Found.`
+  );
 
   return session;
 }

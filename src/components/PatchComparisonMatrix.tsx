@@ -9,6 +9,8 @@ import {
   ShieldCheck,
   Scale,
   Cpu,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import type { EvaluatedCandidate, RepairSession } from '../types';
 import { DiffViewer } from './DiffViewer';
@@ -25,7 +27,8 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
     session.finalSelectedCandidateId || session.candidates[0]?.candidateId || ''
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [viewMode, setViewMode] = useState<'diff' | 'full'>('diff');
+  const [viewMode, setViewMode] = useState<'diff' | 'repaired' | 'original'>('diff');
+  const [showTechDetails, setShowTechDetails] = useState(false);
 
   const activeCand: EvaluatedCandidate | undefined =
     session.candidates.find((c) => c.candidateId === inspectedId) || session.candidates[0];
@@ -38,15 +41,15 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
 
   return (
     <div className="space-y-5">
-      {/* Side-by-Side Comparison Matrix of All Patches */}
+      {/* Side-by-Side Comparison Matrix */}
       <div className="rounded-xl border border-[#e5e2dc] bg-white shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e2dc] px-5 py-4">
           <div>
             <h3 className="text-sm font-bold text-zinc-900">
-              All Candidate Patches Compared ({session.generatedCount} of {session.requestedCount})
+              Candidate Comparison Matrix ({session.generatedCount} of {session.requestedCount})
             </h3>
             <p className="mt-0.5 text-xs text-zinc-500">
-              Click any patch row to inspect its exact diff, test results, and selection justification.
+              Select any candidate to inspect its code diff, validation gates, and selection justification.
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs">
@@ -66,11 +69,11 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
             <thead>
               <tr className="border-b border-[#e5e2dc] bg-[#faf9f6] text-[11px] font-semibold uppercase tracking-wider text-zinc-500">
                 <th className="px-4 py-3">Patch</th>
-                <th className="px-3 py-3">Decision</th>
-                <th className="px-3 py-3">Validation Gates (A · B · C · D)</th>
+                <th className="px-3 py-3">Status</th>
+                <th className="px-3 py-3">Validation Gates (Syntax · AST · Static · Tests)</th>
                 <th className="px-3 py-3">Weighted Score</th>
                 <th className="px-3 py-3">QUBO Quality</th>
-                <th className="px-4 py-3">Identified Bug & Selection Justification</th>
+                <th className="px-4 py-3">Root Cause & Justification</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-stone-100">
@@ -109,7 +112,7 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
                       {isWinner ? (
                         <StatusBadge variant="success">Selected Winner</StatusBadge>
                       ) : cand.validation.isEligible ? (
-                        <StatusBadge variant="info">Valid Runner-Up</StatusBadge>
+                        <StatusBadge variant="info">Eligible Runner-Up</StatusBadge>
                       ) : (
                         <StatusBadge variant="error">Rejected</StatusBadge>
                       )}
@@ -130,11 +133,20 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
 
                     <td className="px-3 py-3.5 align-top">
                       <div className="flex flex-wrap gap-1.5">
-                        <GatePill label="Syntax" passed={cand.validation.syntax.passed} />
-                        <GatePill label="AST" passed={cand.validation.ast.passed} />
+                        <GatePill
+                          label="Syntax"
+                          state={cand.validation.syntax.passed ? 'pass' : 'fail'}
+                        />
+                        <GatePill label="AST" state={cand.validation.ast.passed ? 'pass' : 'fail'} />
                         <GatePill
                           label={`Static ${cand.validation.staticAnalysis.qualityScore.toFixed(1)}`}
-                          passed={cand.validation.staticAnalysis.passed}
+                          state={
+                            !cand.validation.staticAnalysis.passed
+                              ? 'fail'
+                              : cand.validation.staticAnalysis.warningCount > 0
+                                ? 'warn'
+                                : 'pass'
+                          }
                         />
                         <GatePill
                           label={
@@ -142,12 +154,14 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
                               ? `Tests ${cand.validation.testing.passedTests}/${cand.validation.testing.totalTests}`
                               : 'No Tests'
                           }
-                          passed={
-                            !cand.validation.testing.executed ||
-                            (cand.validation.testing.passedAll &&
-                              !cand.validation.testing.runtimeError)
+                          state={
+                            !cand.validation.testing.executed
+                              ? 'warn'
+                              : cand.validation.testing.passedAll &&
+                                  !cand.validation.testing.runtimeError
+                                ? 'pass'
+                                : 'fail'
                           }
-                          neutral={!cand.validation.testing.executed}
                         />
                       </div>
                     </td>
@@ -191,7 +205,7 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
         </div>
       </div>
 
-      {/* Selected Patch Detailed Justification + Diff */}
+      {/* Selected Candidate Inspector */}
       {activeCand && (
         <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e2dc] pb-4">
@@ -202,7 +216,7 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
               {session.finalSelectedCandidateId === activeCand.candidateId ? (
                 <StatusBadge variant="success">Selected Final Repair</StatusBadge>
               ) : activeCand.validation.isEligible ? (
-                <StatusBadge variant="info">Valid Candidate</StatusBadge>
+                <StatusBadge variant="info">Eligible Candidate</StatusBadge>
               ) : (
                 <StatusBadge variant="error">Failed Validation Gate</StatusBadge>
               )}
@@ -226,14 +240,25 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewMode('full')}
+                  onClick={() => setViewMode('repaired')}
                   className={`rounded-md px-2.5 py-1 font-medium ${
-                    viewMode === 'full'
+                    viewMode === 'repaired'
                       ? 'bg-white text-zinc-900 shadow-xs'
                       : 'text-zinc-600 hover:text-zinc-900'
                   }`}
                 >
-                  Full Code
+                  Full Repaired Code
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('original')}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    viewMode === 'original'
+                      ? 'bg-white text-zinc-900 shadow-xs'
+                      : 'text-zinc-600 hover:text-zinc-900'
+                  }`}
+                >
+                  Original Code
                 </button>
               </div>
               <button
@@ -246,7 +271,7 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}
-                {copiedId === activeCand.candidateId ? 'Copied' : 'Copy'}
+                {copiedId === activeCand.candidateId ? 'Copied' : 'Copy Code'}
               </button>
               <button
                 type="button"
@@ -261,7 +286,7 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
             </div>
           </div>
 
-          {/* Justification & Explainability Strip */}
+          {/* Justification & Expandable Technical Distinction */}
           <div
             className={`mt-4 rounded-lg border p-4 text-xs ${
               session.finalSelectedCandidateId === activeCand.candidateId
@@ -271,14 +296,51 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
                   : 'border-rose-200 bg-rose-50/70 text-rose-950'
             }`}
           >
-            <div className="flex items-center gap-1.5 font-semibold">
-              <ShieldCheck className="h-4 w-4 shrink-0" />
-              <span>Justification for {activeCand.candidateId}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <ShieldCheck className="h-4 w-4 shrink-0" />
+                <span>Selection Justification — {activeCand.candidateId}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTechDetails((s) => !s)}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold underline hover:no-underline"
+              >
+                {showTechDetails ? 'Hide Technical Distinction' : 'Explain Scoring vs QUBO'}
+                {showTechDetails ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
             </div>
             <p className="mt-1 leading-relaxed">{activeCand.explanationDetails.selectionDecision}</p>
-            <p className="mt-1.5 text-[11px] opacity-85">
+            <p className="mt-1 text-[11px] opacity-85">
               {activeCand.explanationDetails.rankingReasoning}
             </p>
+
+            {showTechDetails && (
+              <div className="mt-3 grid grid-cols-1 gap-2 border-t border-black/10 pt-3 text-[11px] sm:grid-cols-2">
+                <div>
+                  <strong>1. Eligibility (Hard Gate):</strong> Candidate must pass Syntax, AST scope
+                  validation, and 100% of available tests. Ineligible patches cannot win.
+                </div>
+                <div>
+                  <strong>2. Weighted Score:</strong> Linear sum of Syntax, AST, Static Quality, and
+                  Test Pass Rate using configurable weights.
+                </div>
+                <div>
+                  <strong>3. QUBO Objective Value E(x):</strong> Combines validation quality{' '}
+                  <code className="font-mono">q_i</code> (not a probability of correctness) with
+                  patch minimality, invalidation penalty, and cardinality constraint.
+                </div>
+                <div>
+                  <strong>4. Classical Simulated Annealing:</strong> Heuristic thermal search over
+                  binary bitstrings <code className="font-mono">{'{0,1}^N'}</code> verified by
+                  Exhaustive Search (no quantum hardware used).
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -287,25 +349,24 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
                 <h4 className="font-semibold text-zinc-900">Modification Summary</h4>
                 <dl className="mt-2.5 space-y-2.5">
                   <div>
-                    <dt className="font-medium text-zinc-500">Root Cause Identified</dt>
+                    <dt className="font-medium text-zinc-500">Bug Identified</dt>
                     <dd className="mt-0.5 text-zinc-900">{activeCand.identifiedIssue}</dd>
                   </div>
                   <div>
-                    <dt className="font-medium text-zinc-500">What Was Changed</dt>
+                    <dt className="font-medium text-zinc-500">What Changed</dt>
                     <dd className="mt-0.5 text-zinc-800">
                       {activeCand.explanationDetails.changeSummary}
                     </dd>
                   </div>
                   <div>
-                    <dt className="font-medium text-zinc-500">Why This Fix Works</dt>
+                    <dt className="font-medium text-zinc-500">Why It Addresses the Bug</dt>
                     <dd className="mt-0.5 text-zinc-800">{activeCand.reasonForFix}</dd>
                   </div>
                 </dl>
               </div>
 
-              {/* Test Results & Static Findings */}
               <div className="rounded-lg border border-[#e5e2dc] p-4 text-xs">
-                <h4 className="font-semibold text-zinc-900">Validation Execution Details</h4>
+                <h4 className="font-semibold text-zinc-900">Validation Execution Log</h4>
                 {activeCand.validation.testing.runtimeError && (
                   <div className="mt-2 rounded bg-rose-50 p-2 font-mono text-[11px] text-rose-800">
                     {activeCand.validation.testing.runtimeError}
@@ -352,8 +413,10 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
                   repairedCode={activeCand.repairedCode}
                   repairedLabel={`Patch ${activeCand.candidateId}`}
                 />
-              ) : (
+              ) : viewMode === 'repaired' ? (
                 <CodeEditor value={activeCand.repairedCode} readOnly height="360px" />
+              ) : (
+                <CodeEditor value={session.sourceCode} readOnly height="360px" />
               )}
             </div>
           </div>
@@ -363,26 +426,24 @@ export const PatchComparisonMatrix: React.FC<PatchComparisonMatrixProps> = ({ se
   );
 };
 
-const GatePill: React.FC<{ label: string; passed: boolean; neutral?: boolean }> = ({
+const GatePill: React.FC<{ label: string; state: 'pass' | 'fail' | 'warn' }> = ({
   label,
-  passed,
-  neutral,
+  state,
 }) => (
   <span
     className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-      neutral
-        ? 'bg-stone-100 text-stone-600'
-        : passed
-          ? 'bg-teal-50 text-teal-800'
+      state === 'pass'
+        ? 'bg-teal-50 text-teal-800'
+        : state === 'warn'
+          ? 'bg-amber-50 text-amber-900'
           : 'bg-rose-50 text-rose-800'
     }`}
   >
-    {!neutral &&
-      (passed ? (
-        <CheckCircle2 className="h-2.5 w-2.5 text-teal-700" />
-      ) : (
-        <XCircle className="h-2.5 w-2.5 text-rose-600" />
-      ))}
+    {state === 'pass' ? (
+      <CheckCircle2 className="h-2.5 w-2.5 text-teal-700" />
+    ) : state === 'fail' ? (
+      <XCircle className="h-2.5 w-2.5 text-rose-600" />
+    ) : null}
     {label}
   </span>
 );

@@ -1,8 +1,9 @@
 import React from 'react';
-import { Layers, ArrowRight } from 'lucide-react';
+import { Layers, ArrowRight, Download, FileText } from 'lucide-react';
 import type { AppRoute, RepairSession } from '../types';
 import { PatchComparisonMatrix } from '../components/PatchComparisonMatrix';
 import { StatusBadge } from '../components/StatusBadge';
+import { downloadMarkdownReport, downloadPdfReport } from '../lib/reports';
 
 interface CandidateAnalysisProps {
   session: RepairSession | null;
@@ -48,12 +49,28 @@ export const CandidateAnalysis: React.FC<CandidateAnalysisProps> = ({ session, o
             {new Date(session.createdAt).toLocaleString()}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <StatusBadge variant={session.finalStatus === 'REPAIR_FOUND' ? 'success' : 'error'}>
             {session.finalStatus === 'REPAIR_FOUND'
               ? `Winner: ${session.finalSelectedCandidateId}`
               : 'No Reliable Repair Found'}
           </StatusBadge>
+          <button
+            type="button"
+            onClick={() => downloadPdfReport(session)}
+            className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => downloadMarkdownReport(session)}
+            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-stone-50"
+          >
+            <FileText className="h-3.5 w-3.5" />
+            Markdown
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('comparison')}

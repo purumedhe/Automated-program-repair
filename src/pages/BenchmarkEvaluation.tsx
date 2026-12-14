@@ -1,5 +1,17 @@
-import React, { useMemo, useState } from 'react';
-import { Play, CheckCircle2, XCircle, FlaskConical, ArrowUpRight, ShieldCheck } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Play,
+  CheckCircle2,
+  XCircle,
+  FlaskConical,
+  ArrowUpRight,
+  ShieldCheck,
+  Pause,
+  RotateCcw,
+  Download,
+  FileSpreadsheet,
+  Info,
+} from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -21,8 +33,14 @@ import type {
   ProviderMetadata,
   QuixBugsProblem,
 } from '../types';
+import { ApiClientError } from '../lib/apiClient';
+import { isLocalLoopbackUrl } from '../lib/localLlmClient';
 import { sharedPyodideClient } from '../lib/pyodideClient';
 import { runAutomatedRepairPipeline } from '../lib/pipeline';
+import {
+  downloadBenchmarkCsvReport,
+  downloadBenchmarkPdfReport,
+} from '../lib/reports';
 import { saveBenchmarkSummary } from '../lib/storage';
 import { StatusBadge } from '../components/StatusBadge';
 
@@ -38,6 +56,64 @@ function normalizePythonForRefMatch(code: string): string {
     .filter((l) => l.trim().length > 0)
     .join('\n')
     .trim();
+}
+
+function buildSummaryFromResults(
+  results: BenchmarkProgramResult[],
+  provider: LLMProviderId,
+  model: string,
+  totalSelected: number
+): BenchmarkSummary {
+  const completedOrFailed = results.filter(
+    (r) => r.status === 'completed' || r.status === 'failed'
+  );
+  const n = Math.max(1, completedOrFailed.length);
+  const completedOnly = results.filter((r) => r.status === 'completed');
+  const successfulRepairs = completedOnly.filter((r) => r.quboTestsPassed).length;
+  const failedRepairs = completedOrFailed.length - successfulRepairs;
+  const pendingCount = results.filter(
+    (r) => r.status === 'pending' || r.status === 'running' || r.status === 'skipped'
+  ).length;
+
+  const llmLatencies = completedOnly
+    .map((r) => r.llmLatencyMs)
+    .filter((v): v is number => typeof v === 'number');
+  const avgLlmLatencyMs =
+    llmLatencies.length > 0
+      ? Math.round(llmLatencies.reduce((a, b) => a + b, 0) / llmLatencies.length)
+      : 0;
+
+  return {
+    executedAt: new Date().toISOString(),
+    provider,
+    model,
+    totalSelected,
+    totalEvaluated: completedOrFailed.length,
+    successfulRepairs,
+    failedRepairs,
+    pendingCount,
+    candidateGenerationSuccessRate:
+      completedOrFailed.filter((r) => r.generatedCount > 0).length / n,
+    syntaxValidationRate: completedOrFailed.filter((r) => r.anySyntaxValid).length / n,
+    testPassRate: completedOrFailed.filter((r) => r.anyTestsPassed).length / n,
+    weightedRepairRate: completedOrFailed.filter((r) => r.weightedTestsPassed).length / n,
+    quboRepairRate: successfulRepairs / n,
+    weightedReferenceMatchRate:
+      completedOrFailed.filter((r) => r.weightedMatchesReference).length / n,
+    quboReferenceMatchRate:
+      completedOrFailed.filter((r) => r.quboMatchesReference).length / n,
+    quboExhaustiveMatchRate:
+      completedOnly.filter((r) => r.quboMatchesExhaustive).length /
+      Math.max(1, completedOnly.length),
+    algorithmAgreementRate:
+      completedOnly.filter((r) => r.algorithmsAgree).length /
+      Math.max(1, completedOnly.length),
+    averageLlmLatencyMs: avgLlmLatencyMs,
+    averageProcessingTimeMs: Math.round(
+      completedOrFailed.reduce((acc, r) => acc + r.processingTimeMs, 0) / n
+    ),
+    results,
+  };
 }
 
 interface BenchmarkEvaluationProps {
@@ -73,20 +149,27 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
     'flatten',
     'is_valid_parenthesization',
   ]);
+  const [concurrency, setConcurrency] = useState<number>(1);
   const [runningBenchmark, setRunningBenchmark] = useState(false);
   const [progressText, setProgressText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pageIdx, setPageIdx] = useState(0);
 
   const [verifyingRef, setVerifyingRef] = useState(false);
   const [refVerifyResults, setRefVerifyResults] = useState<
     Array<{ name: string; buggyPassed: boolean; correctPassed: boolean; totalTests: number }>
   >([]);
 
-  const [inspectProblemName, setInspectProblemName] = useState<string>(QUIXBUGS[0]?.name || 'bitcount');
+  const [inspectProblemName, setInspectProblemName] = useState<string>(
+    QUIXBUGS[0]?.name || 'bitcount'
+  );
   const inspected = useMemo(
     () => QUIXBUGS.find((q) => q.name === inspectProblemName) || QUIXBUGS[0],
     [inspectProblemName]
   );
+
+  const cancelRef = useRef(false);
+  const abortCtrlRef = useRef<AbortController | null>(null);
 
   const toggleProgram = (name: string) => {
     setSelectedNames((prev) =>
@@ -145,14 +228,27 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
     }
   };
 
-  const handleRunLiveBenchmark = async () => {
-    if (selectedNames.length === 0) {
-      setErrorMsg('Select at least one QuixBugs program to evaluate.');
+  const evaluatePrograms = async (
+    targetNames: string[],
+    existingResults: BenchmarkProgramResult[] = []
+  ) => {
+    if (targetNames.length === 0) {
+      setErrorMsg('No programs selected to evaluate.');
+      return;
+    }
+
+    if (settings.enterpriseMode && settings.provider !== 'custom') {
+      setErrorMsg(
+        'Enterprise Mode is active: switch to Custom OpenAI-Compatible or disable Enterprise Mode in Settings.'
+      );
       return;
     }
 
     const activeProvider = providers.find((p) => p.id === settings.provider);
+    const isBrowserLocal =
+      settings.provider === 'custom' && isLocalLoopbackUrl(settings.customBaseUrl);
     const hasKey =
+      isBrowserLocal ||
       !activeProvider?.requiresKey ||
       activeProvider.serverKeyConfigured ||
       Boolean(userApiKeys[settings.provider]);
@@ -166,27 +262,119 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
 
     setErrorMsg(null);
     setRunningBenchmark(true);
-    const results: BenchmarkProgramResult[] = [];
-    const subset = QUIXBUGS.filter((q) => selectedNames.includes(q.name));
+    cancelRef.current = false;
 
-    for (let i = 0; i < subset.length; i++) {
-      const prob = subset[i];
-      setProgressText(
-        `Evaluating [${i + 1}/${subset.length}] ${prob.name} via ${settings.provider}/${settings.model}...`
+    const resultMap = new Map<string, BenchmarkProgramResult>();
+    for (const r of existingResults) {
+      resultMap.set(r.name, r);
+    }
+    for (const name of targetNames) {
+      if (!resultMap.has(name)) {
+        resultMap.set(name, {
+          name,
+          status: 'pending',
+          generatedCount: 0,
+          anySyntaxValid: false,
+          anyTestsPassed: false,
+          weightedSelectedId: null,
+          quboSelectedId: null,
+          exhaustiveSelectedId: null,
+          weightedTestsPassed: false,
+          quboTestsPassed: false,
+          weightedMatchesReference: false,
+          quboMatchesReference: false,
+          quboMatchesExhaustive: false,
+          processingTimeMs: 0,
+        });
+      }
+    }
+
+    const commitProgress = () => {
+      const ordered = Array.from(resultMap.values());
+      const summary = buildSummaryFromResults(
+        ordered,
+        settings.provider,
+        settings.model,
+        ordered.length
       );
+      saveBenchmarkSummary(summary);
+      onSummaryUpdated(summary);
+    };
+
+    commitProgress();
+
+    const queue = targetNames.filter((name) => {
+      const curr = resultMap.get(name);
+      return !curr || curr.status !== 'completed';
+    });
+
+    const runOne = async (probName: string) => {
+      const prob = QUIXBUGS.find((q) => q.name === probName);
+      if (!prob || cancelRef.current) return;
+
+      resultMap.set(probName, {
+        ...resultMap.get(probName)!,
+        status: 'running',
+        errorMessage: undefined,
+      });
+      commitProgress();
+
       const t0 = performance.now();
       try {
-        const session = await runAutomatedRepairPipeline({
-          title: `QuixBugs: ${prob.name}`,
-          sourceCode: prob.buggyCode,
-          errorMessage: `QuixBugs benchmark problem '${prob.name}'.`,
-          testCases: prob.testCode,
-          provider: settings.provider,
-          model: settings.model,
-          userApiKey: userApiKeys[settings.provider],
-          settings,
-          authUser,
-        });
+        // Step 3 of benchmark spec: Run original buggy implementation against tests first
+        const buggyVal = await sharedPyodideClient.validateCandidate(
+          {
+            candidateId: 'buggy-baseline',
+            repairedCode: prob.buggyCode,
+            explanation: '',
+            identifiedIssue: '',
+            reasonForFix: '',
+          },
+          prob.buggyCode,
+          [prob.name],
+          prob.testCode,
+          settings.workerTimeoutMs
+        );
+        const buggyReproducedFailure = !buggyVal.testing.passedAll;
+
+        // Steps 4-9: Repair pipeline with exponential backoff on HTTP 429 rate limits
+        let session = null;
+        let attempt = 0;
+        const maxAttempts = 3;
+        while (attempt < maxAttempts) {
+          if (cancelRef.current) throw new ApiClientError('Cancelled', 499, 'CANCELLED');
+          abortCtrlRef.current = new AbortController();
+          try {
+            session = await runAutomatedRepairPipeline({
+              title: `QuixBugs: ${prob.name}`,
+              sourceCode: prob.buggyCode,
+              errorMessage: `QuixBugs benchmark problem '${prob.name}' (${prob.category}).`,
+              testCases: prob.testCode,
+              provider: settings.provider,
+              model: settings.model,
+              candidateCount: settings.defaultCandidateCount,
+              userApiKey: userApiKeys[settings.provider],
+              settings,
+              authUser,
+              signal: abortCtrlRef.current.signal,
+            });
+            break;
+          } catch (err) {
+            attempt++;
+            const isRateLimited =
+              err instanceof ApiClientError && (err.code === 'RATE_LIMITED' || err.status === 429);
+            if (!isRateLimited || attempt >= maxAttempts || cancelRef.current) {
+              throw err;
+            }
+            const waitSec = Math.min(30, (err.retryAfterSeconds || 4) * attempt);
+            setProgressText(
+              `Rate limit hit on ${prob.name}. Backing off ${waitSec}s (retry ${attempt}/${maxAttempts - 1})...`
+            );
+            await new Promise((r) => setTimeout(r, waitSec * 1000));
+          }
+        }
+
+        if (!session) throw new Error('Pipeline returned no session.');
 
         const wCand = session.candidates.find(
           (c) => c.candidateId === session.weightedRanking.selectedCandidateId
@@ -196,9 +384,10 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
         );
         const normRef = normalizePythonForRefMatch(prob.correctCode);
 
-        results.push({
+        resultMap.set(probName, {
           name: prob.name,
           status: 'completed',
+          buggyReproducedFailure,
           generatedCount: session.generatedCount,
           anySyntaxValid: session.candidates.some((c) => c.validation.syntax.passed),
           anyTestsPassed: session.candidates.some(
@@ -216,55 +405,69 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
             qCand && normalizePythonForRefMatch(qCand.repairedCode) === normRef
           ),
           quboMatchesExhaustive: session.quboResult.saMatchesExhaustive,
+          algorithmsAgree: session.comparison.algorithmsAgree,
+          llmLatencyMs: session.llmLatencyMs,
           processingTimeMs: Math.round(performance.now() - t0),
         });
       } catch (err) {
-        results.push({
-          name: prob.name,
-          status: 'error',
-          errorMessage: err instanceof Error ? err.message : 'Evaluation failed',
-          generatedCount: 0,
-          anySyntaxValid: false,
-          anyTestsPassed: false,
-          weightedSelectedId: null,
-          quboSelectedId: null,
-          exhaustiveSelectedId: null,
-          weightedTestsPassed: false,
-          quboTestsPassed: false,
-          weightedMatchesReference: false,
-          quboMatchesReference: false,
-          quboMatchesExhaustive: false,
+        const cancelled = err instanceof ApiClientError && err.code === 'CANCELLED';
+        resultMap.set(probName, {
+          ...resultMap.get(probName)!,
+          status: cancelled ? 'skipped' : 'failed',
+          errorMessage: cancelled
+            ? 'Paused / cancelled by user'
+            : err instanceof Error
+              ? err.message
+              : 'Evaluation failed',
           processingTimeMs: Math.round(performance.now() - t0),
         });
       }
-    }
-
-    const n = Math.max(1, results.length);
-    const summary: BenchmarkSummary = {
-      executedAt: new Date().toISOString(),
-      provider: settings.provider,
-      model: settings.model,
-      totalEvaluated: results.length,
-      candidateGenerationSuccessRate: results.filter((r) => r.generatedCount > 0).length / n,
-      syntaxValidationRate: results.filter((r) => r.anySyntaxValid).length / n,
-      testPassRate: results.filter((r) => r.anyTestsPassed).length / n,
-      weightedRepairRate: results.filter((r) => r.weightedTestsPassed).length / n,
-      quboRepairRate: results.filter((r) => r.quboTestsPassed).length / n,
-      weightedReferenceMatchRate: results.filter((r) => r.weightedMatchesReference).length / n,
-      quboReferenceMatchRate: results.filter((r) => r.quboMatchesReference).length / n,
-      quboExhaustiveMatchRate:
-        results.filter((r) => r.status === 'completed' && r.quboMatchesExhaustive).length /
-        Math.max(1, results.filter((r) => r.status === 'completed').length),
-      averageProcessingTimeMs: Math.round(
-        results.reduce((acc, r) => acc + r.processingTimeMs, 0) / n
-      ),
-      results,
+      commitProgress();
     };
 
-    saveBenchmarkSummary(summary);
-    onSummaryUpdated(summary);
+    let idx = 0;
+    const workerCount = Math.min(2, Math.max(1, concurrency));
+    const runWorker = async () => {
+      while (idx < queue.length && !cancelRef.current) {
+        const myIdx = idx++;
+        const pName = queue[myIdx];
+        setProgressText(
+          `Evaluating [${myIdx + 1}/${queue.length}] ${pName} via ${settings.provider}/${settings.model}...`
+        );
+        await runOne(pName);
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+    // Mark remaining pending items as skipped if cancelled
+    if (cancelRef.current) {
+      for (const [k, v] of resultMap.entries()) {
+        if (v.status === 'pending' || v.status === 'running') {
+          resultMap.set(k, { ...v, status: 'skipped', errorMessage: 'Paused by user' });
+        }
+      }
+      commitProgress();
+    }
+
     setRunningBenchmark(false);
     setProgressText('');
+  };
+
+  const handlePauseOrCancel = () => {
+    cancelRef.current = true;
+    abortCtrlRef.current?.abort();
+    sharedPyodideClient.terminate();
+  };
+
+  const handleResumeOrRetryFailed = () => {
+    if (!benchmarkSummary) return;
+    const remaining = benchmarkSummary.results
+      .filter((r) => r.status !== 'completed')
+      .map((r) => r.name);
+    if (remaining.length === 0) return;
+    const allNames = benchmarkSummary.results.map((r) => r.name);
+    void evaluatePrograms(allNames, benchmarkSummary.results);
   };
 
   const chartData = benchmarkSummary
@@ -290,54 +493,119 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
           rate: Math.round(benchmarkSummary.quboRepairRate * 100),
         },
         {
-          metric: 'QUBO Exact Match',
+          metric: 'QUBO Ref Match',
           rate: Math.round(benchmarkSummary.quboReferenceMatchRate * 100),
         },
       ]
     : [];
 
+  const pageSize = 10;
+  const totalPages = benchmarkSummary
+    ? Math.max(1, Math.ceil(benchmarkSummary.results.length / pageSize))
+    : 1;
+  const pagedResults = benchmarkSummary
+    ? benchmarkSummary.results.slice(pageIdx * pageSize, (pageIdx + 1) * pageSize)
+    : [];
+  const hasIncomplete = Boolean(
+    benchmarkSummary?.results.some((r) => r.status !== 'completed')
+  );
+
   return (
     <div className="space-y-6">
-      {/* Header & Attribution */}
+      {/* Header & Controls */}
       <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
-        <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+        <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
           <div>
             <div className="flex items-center gap-2">
               <FlaskConical className="h-5 w-5 text-blue-700" />
               <h2 className="text-base font-bold text-zinc-900">
-                Module 11 — QuixBugs Python Benchmark Evaluation
+                QuixBugs Python Benchmark Evaluation (40 Programs)
               </h2>
             </div>
-            <p className="mt-1 text-xs text-slate-600">
-              Bundled with all {QUIXBUGS.length} Python programs, correct reference implementations, and test suites from <code className="font-mono">jkoppel/QuixBugs</code> (MIT License). Distinguishes between <strong>passing available tests</strong> and <strong>exact AST/source match against the reference fix</strong>.
+            <p className="mt-1 text-xs text-zinc-600">
+              Evaluates MIT-licensed <code className="font-mono">jkoppel/QuixBugs</code> programs
+              and separates <strong>passing available tests</strong> from{' '}
+              <strong>matching the reference implementation</strong>.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               disabled={verifyingRef || runningBenchmark || selectedNames.length === 0}
               onClick={handleVerifyReferenceInPyodide}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-zinc-700 hover:bg-stone-50 disabled:opacity-50"
             >
-              <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              {verifyingRef ? 'Verifying...' : 'Verify Selected Tests in Pyodide (No LLM)'}
+              <ShieldCheck className="h-4 w-4 text-teal-700" />
+              {verifyingRef ? 'Verifying...' : 'Verify Tests Only (No LLM)'}
             </button>
-            <button
-              type="button"
-              disabled={runningBenchmark || verifyingRef || selectedNames.length === 0}
-              onClick={handleRunLiveBenchmark}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e40af] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
+
+            {runningBenchmark ? (
+              <button
+                type="button"
+                onClick={handlePauseOrCancel}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700"
+              >
+                <Pause className="h-4 w-4" />
+                Pause / Cancel
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={verifyingRef || selectedNames.length === 0}
+                  onClick={() => evaluatePrograms(selectedNames)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e40af] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1e3a8a] disabled:opacity-50"
+                >
+                  <Play className="h-4 w-4" />
+                  Run Selected ({selectedNames.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={verifyingRef}
+                  onClick={() => {
+                    const all = QUIXBUGS.map((q) => q.name);
+                    setSelectedNames(all);
+                    void evaluatePrograms(all);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-900 hover:bg-blue-100 disabled:opacity-50"
+                >
+                  Run All 40
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Concurrency & API Usage Estimate */}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e5e2dc] bg-[#faf9f6] px-3.5 py-2.5 text-xs">
+          <div className="flex items-center gap-2 text-zinc-700">
+            <Info className="h-3.5 w-3.5 shrink-0 text-blue-700" />
+            <span>
+              <strong>Estimated API usage:</strong> {selectedNames.length} LLM request(s) (1
+              request per program × {settings.defaultCandidateCount} candidates). Progress saves
+              after each program.
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="font-medium text-zinc-600" htmlFor="bench-concurrency">
+              Concurrency:
+            </label>
+            <select
+              id="bench-concurrency"
+              value={concurrency}
+              disabled={runningBenchmark}
+              onChange={(e) => setConcurrency(Number(e.target.value))}
+              className="rounded border border-stone-300 bg-white px-2 py-1 text-xs"
             >
-              <Play className="h-4 w-4" />
-              {runningBenchmark
-                ? 'Evaluating...'
-                : `Run Live Benchmark (${selectedNames.length})`}
-            </button>
+              <option value={1}>1 (Free-Tier Safe)</option>
+              <option value={2}>2 (Faster Batch)</option>
+            </select>
           </div>
         </div>
 
         {progressText && (
-          <div className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-900">
+          <div className="mt-3 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-medium text-blue-950">
             {progressText}
           </div>
         )}
@@ -349,35 +617,35 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
 
         {/* Program Selection Grid */}
         <div className="mt-4">
-          <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-semibold text-slate-700">
-              Select QuixBugs Programs ({selectedNames.length} selected of {QUIXBUGS.length})
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-zinc-700">
+              QuixBugs Programs ({selectedNames.length} selected of {QUIXBUGS.length})
             </span>
-            <div className="flex shrink-0 gap-2">
+            <div className="flex shrink-0 gap-3">
               <button
                 type="button"
                 onClick={() => setSelectedNames(QUIXBUGS.slice(0, 5).map((q) => q.name))}
-                className="whitespace-nowrap text-indigo-600 hover:underline"
+                className="whitespace-nowrap font-medium text-blue-700 hover:underline"
               >
                 Quick 5
               </button>
               <button
                 type="button"
-                onClick={() => setSelectedNames(QUIXBUGS.slice(0, 10).map((q) => q.name))}
-                className="whitespace-nowrap text-indigo-600 hover:underline"
+                onClick={() => setSelectedNames(QUIXBUGS.map((q) => q.name))}
+                className="whitespace-nowrap font-medium text-blue-700 hover:underline"
               >
-                First 10
+                Select All 40
               </button>
               <button
                 type="button"
                 onClick={() => setSelectedNames([])}
-                className="whitespace-nowrap text-slate-500 hover:underline"
+                className="whitespace-nowrap text-zinc-500 hover:underline"
               >
-                Clear
+                Clear Selection
               </button>
             </div>
           </div>
-          <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+          <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-[#e5e2dc] bg-[#faf9f6] p-2.5">
             {QUIXBUGS.map((q) => {
               const checked = selectedNames.includes(q.name);
               return (
@@ -401,20 +669,20 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
 
       {/* Reference Verification Table (No LLM) */}
       {refVerifyResults.length > 0 && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <h3 className="text-sm font-semibold text-slate-900">
+        <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
+          <h3 className="text-sm font-semibold text-zinc-900">
             Pyodide Harness Verification (Buggy vs Reference Implementation)
           </h3>
           <div className="mt-3 overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                <tr className="border-b border-[#e5e2dc] bg-[#faf9f6] text-zinc-600">
                   <th className="px-3 py-2">Program</th>
                   <th className="px-3 py-2">Buggy Code Fails Tests?</th>
                   <th className="px-3 py-2">Reference Code Passes All Tests?</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-stone-100">
                 {refVerifyResults.map((r) => (
                   <tr key={r.name}>
                     <td className="px-3 py-2 font-mono font-medium">{r.name}</td>
@@ -436,81 +704,154 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
         </div>
       )}
 
-      {/* Actual Benchmark Metrics */}
+      {/* Benchmark Summary & Exports */}
       {!benchmarkSummary ? (
-        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
+        <div className="rounded-xl border border-dashed border-stone-300 bg-white p-8 text-center">
           <StatusBadge variant="warning">Pending Evaluation</StatusBadge>
-          <p className="mt-2 text-sm font-medium text-slate-700">
+          <p className="mt-2 text-sm font-medium text-zinc-700">
             No live LLM benchmark evaluation has been executed yet.
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Metrics remain pending until an actual evaluation run completes — accuracy numbers are never fabricated.
+          <p className="mt-1 text-xs text-zinc-500">
+            Metrics are calculated strictly from actual completed runs — never fabricated.
           </p>
         </div>
       ) : (
         <>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#e5e2dc] bg-white p-4 shadow-xs">
+            <div className="text-xs text-zinc-600">
+              Latest evaluation: <strong>{new Date(benchmarkSummary.executedAt).toLocaleString()}</strong>{' '}
+              • <span className="font-mono">{benchmarkSummary.provider}/{benchmarkSummary.model}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {hasIncomplete && !runningBenchmark && (
+                <button
+                  type="button"
+                  onClick={handleResumeOrRetryFailed}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Resume / Retry Incomplete
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => downloadBenchmarkPdfReport(benchmarkSummary)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => downloadBenchmarkCsvReport(benchmarkSummary)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-semibold text-zinc-700 hover:bg-stone-50"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Export CSV
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="text-xs text-slate-500">Programs Evaluated</div>
-              <div className="mt-1 text-2xl font-bold text-slate-900">
+            <div className="rounded-xl border border-[#e5e2dc] bg-white p-4 shadow-xs">
+              <div className="text-xs text-zinc-500">Programs Evaluated</div>
+              <div className="mt-1 text-2xl font-bold text-zinc-900 tabular-nums">
                 {benchmarkSummary.totalEvaluated}
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-400">
-                {benchmarkSummary.provider}/{benchmarkSummary.model}
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                {benchmarkSummary.pendingCount ?? 0} pending/skipped
               </div>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="text-xs text-slate-500">Weighted Repair (Tests Pass)</div>
-              <div className="mt-1 text-2xl font-bold text-indigo-700">
+            <div className="rounded-xl border border-[#e5e2dc] bg-white p-4 shadow-xs">
+              <div className="text-xs text-zinc-500">Weighted Test-Pass</div>
+              <div className="mt-1 text-2xl font-bold text-blue-800 tabular-nums">
                 {(benchmarkSummary.weightedRepairRate * 100).toFixed(1)}%
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-500">
-                Ref match: {(benchmarkSummary.weightedReferenceMatchRate * 100).toFixed(1)}%
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                Exact ref match: {(benchmarkSummary.weightedReferenceMatchRate * 100).toFixed(1)}%
               </div>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="text-xs text-slate-500">QUBO-SA Repair (Tests Pass)</div>
-              <div className="mt-1 text-2xl font-bold text-emerald-700">
+            <div className="rounded-xl border border-[#e5e2dc] bg-white p-4 shadow-xs">
+              <div className="text-xs text-zinc-500">QUBO-SA Test-Pass</div>
+              <div className="mt-1 text-2xl font-bold text-teal-700 tabular-nums">
                 {(benchmarkSummary.quboRepairRate * 100).toFixed(1)}%
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-500">
-                Ref match: {(benchmarkSummary.quboReferenceMatchRate * 100).toFixed(1)}%
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                Exact ref match: {(benchmarkSummary.quboReferenceMatchRate * 100).toFixed(1)}%
               </div>
             </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-              <div className="text-xs text-slate-500">SA = Exhaustive Search</div>
-              <div className="mt-1 text-2xl font-bold text-slate-900">
-                {(benchmarkSummary.quboExhaustiveMatchRate * 100).toFixed(1)}%
+            <div className="rounded-xl border border-[#e5e2dc] bg-white p-4 shadow-xs">
+              <div className="text-xs text-zinc-500">Agreement / Avg Time</div>
+              <div className="mt-1 text-2xl font-bold text-zinc-900 tabular-nums">
+                {benchmarkSummary.algorithmAgreementRate !== undefined
+                  ? `${(benchmarkSummary.algorithmAgreementRate * 100).toFixed(0)}%`
+                  : `${(benchmarkSummary.quboExhaustiveMatchRate * 100).toFixed(0)}%`}
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-500">
-                Avg time: {benchmarkSummary.averageProcessingTimeMs} ms
+              <div className="mt-0.5 text-[11px] text-zinc-500">
+                Avg repair: {benchmarkSummary.averageProcessingTimeMs} ms
               </div>
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h3 className="text-sm font-semibold text-slate-900">Benchmark Rates (%)</h3>
+          <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
+            <h3 className="text-sm font-semibold text-zinc-900">
+              Benchmark Rates (%) — Test Passing vs Exact Reference Match
+            </h3>
             <div className="mt-4 h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e5e2dc" />
                   <XAxis dataKey="metric" tick={{ fontSize: 11 }} />
                   <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
                   <Tooltip />
                   <Legend />
-                  <Bar dataKey="rate" name="Success Rate (%)" fill="#1e40af" radius={[4, 4, 0, 0]} />
+                  <Bar
+                    dataKey="rate"
+                    name="Measured Rate (%)"
+                    fill="#1e40af"
+                    radius={[4, 4, 0, 0]}
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h3 className="text-sm font-semibold text-slate-900">Per-Program Evaluation Results</h3>
+          <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-900">
+                Per-Program Results ({benchmarkSummary.results.length})
+              </h3>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    disabled={pageIdx === 0}
+                    onClick={() => setPageIdx((p) => Math.max(0, p - 1))}
+                    className="rounded border border-stone-300 px-2 py-1 disabled:opacity-40"
+                  >
+                    Prev
+                  </button>
+                  <span className="tabular-nums text-zinc-600">
+                    Page {pageIdx + 1} / {totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={pageIdx >= totalPages - 1}
+                    onClick={() => setPageIdx((p) => Math.min(totalPages - 1, p + 1))}
+                    className="rounded border border-stone-300 px-2 py-1 disabled:opacity-40"
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </div>
+
             <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full text-left text-xs tabular-nums">
                 <thead>
-                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <tr className="border-b border-[#e5e2dc] bg-[#faf9f6] text-zinc-600">
                     <th className="px-3 py-2">Program</th>
+                    <th className="px-3 py-2">Status</th>
                     <th className="px-3 py-2">Gen</th>
                     <th className="px-3 py-2">Weighted (Tests / Ref)</th>
                     <th className="px-3 py-2">QUBO-SA (Tests / Ref)</th>
@@ -518,19 +859,38 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
                     <th className="px-3 py-2">Time</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {benchmarkSummary.results.map((r) => (
+                <tbody className="divide-y divide-stone-100">
+                  {pagedResults.map((r) => (
                     <tr key={r.name}>
-                      <td className="px-3 py-2 font-mono font-semibold">{r.name}</td>
-                      <td className="px-3 py-2">{r.generatedCount}/5</td>
+                      <td className="px-3 py-2 font-mono font-semibold text-zinc-900">{r.name}</td>
                       <td className="px-3 py-2">
-                        {r.status === 'error' ? (
+                        <StatusBadge
+                          variant={
+                            r.status === 'completed'
+                              ? 'success'
+                              : r.status === 'failed'
+                                ? 'error'
+                                : r.status === 'running'
+                                  ? 'info'
+                                  : r.status === 'skipped'
+                                    ? 'warning'
+                                    : 'neutral'
+                          }
+                        >
+                          {r.status}
+                        </StatusBadge>
+                      </td>
+                      <td className="px-3 py-2">{r.generatedCount}</td>
+                      <td className="px-3 py-2">
+                        {r.status === 'failed' || r.status === 'skipped' ? (
                           <span className="text-rose-700">{r.errorMessage}</span>
-                        ) : (
+                        ) : r.status === 'completed' ? (
                           <span>
                             {r.weightedTestsPassed ? 'Pass' : 'Fail'} /{' '}
                             {r.weightedMatchesReference ? 'Exact' : 'Diff'}
                           </span>
+                        ) : (
+                          '—'
                         )}
                       </td>
                       <td className="px-3 py-2">
@@ -546,7 +906,7 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
                       <td className="px-3 py-2">
                         {r.status === 'completed' ? (
                           r.quboMatchesExhaustive ? (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                            <CheckCircle2 className="h-4 w-4 text-teal-700" />
                           ) : (
                             <XCircle className="h-4 w-4 text-amber-600" />
                           )
@@ -566,14 +926,16 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
 
       {/* Program Inspector */}
       {inspected && (
-        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+        <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 pb-3">
             <div className="flex items-center gap-3">
-              <label className="text-xs font-semibold text-slate-700">Inspect QuixBugs Program:</label>
+              <label className="text-xs font-semibold text-zinc-700">
+                Inspect QuixBugs Program:
+              </label>
               <select
                 value={inspected.name}
                 onChange={(e) => setInspectProblemName(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                className="rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs"
               >
                 {QUIXBUGS.map((q) => (
                   <option key={q.name} value={q.name}>
@@ -593,7 +955,7 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
                 });
                 onNavigate('repair');
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100"
             >
               Load into Repair Workbench <ArrowUpRight className="h-3.5 w-3.5" />
             </button>
@@ -601,15 +963,15 @@ export const BenchmarkEvaluation: React.FC<BenchmarkEvaluationProps> = ({
           <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div>
               <div className="mb-1 text-xs font-semibold text-rose-700">Buggy Implementation</div>
-              <pre className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs">
+              <pre className="max-h-64 overflow-auto rounded-lg border border-[#e5e2dc] bg-[#faf9f6] p-3 font-mono text-xs">
                 {inspected.buggyCode}
               </pre>
             </div>
             <div>
-              <div className="mb-1 text-xs font-semibold text-emerald-700">
+              <div className="mb-1 text-xs font-semibold text-teal-800">
                 Correct Reference Implementation
               </div>
-              <pre className="max-h-64 overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs">
+              <pre className="max-h-64 overflow-auto rounded-lg border border-[#e5e2dc] bg-[#faf9f6] p-3 font-mono text-xs">
                 {inspected.correctCode}
               </pre>
             </div>

@@ -1,5 +1,13 @@
-import React from 'react';
-import { GitCompare, Cpu, Scale, AlertCircle, CheckCircle2 } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  GitCompare,
+  Cpu,
+  Scale,
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import {
   ResponsiveContainer,
   BarChart,
@@ -24,6 +32,8 @@ export const AlgorithmComparison: React.FC<AlgorithmComparisonProps> = ({
   session,
   onNavigate,
 }) => {
+  const [showMathDetails, setShowMathDetails] = useState(false);
+
   if (!session) {
     return (
       <div className="rounded-xl border border-[#e5e2dc] bg-white p-10 text-center shadow-xs">
@@ -60,12 +70,43 @@ export const AlgorithmComparison: React.FC<AlgorithmComparisonProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Classical Notice */}
-      <div className="flex items-start gap-3 rounded-xl border border-[#e5e2dc] bg-white p-4 text-xs text-zinc-700 shadow-xs">
-        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
-        <div>
-          <span className="font-semibold text-zinc-900">Methodological Note:</span> Candidate selection is formulated as a Quadratic Unconstrained Binary Optimization (QUBO) problem solved via <strong>Classical Simulated Annealing</strong> and verified against <strong>Exhaustive Search</strong> over all 2^N states. No quantum hardware or quantum advantage is claimed.
+      {/* Plain-English + Technical Notice */}
+      <div className="rounded-xl border border-[#e5e2dc] bg-white p-4 text-xs text-zinc-700 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-blue-700" />
+            <div>
+              <span className="font-semibold text-zinc-900">How These Two Methods Work:</span>{' '}
+              <strong>Weighted-Score Ranking</strong> adds up points for syntax, AST structure, code
+              quality, and test passes. <strong>QUBO Optimization</strong> turns selection into an
+              energy-minimization puzzle solved classically via{' '}
+              <strong>Simulated Annealing</strong> (no quantum hardware used), favoring patches that
+              pass all gates with minimal edits.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowMathDetails((s) => !s)}
+            className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline"
+          >
+            {showMathDetails ? 'Hide Math Formulation' : 'Expand Mathematical Formulation'}
+            {showMathDetails ? (
+              <ChevronUp className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </button>
         </div>
+
+        {showMathDetails && (
+          <div className="mt-3 border-t border-stone-100 pt-3">
+            <pre className="overflow-x-auto rounded-lg bg-[#faf9f6] p-3 font-mono text-[11px] text-zinc-800">
+{`E(x) = -sum_i (q_i * x_i) + P_card * (sum_i x_i - 1)^2 + P_inval * sum_i ((1 - v_i) * x_i) + lambda * sum_{i<j} (s_ij * x_i * x_j)
+  where x in {0,1}^N, v_i in {0,1} is hard eligibility, q_i in [0,1] is quality + minimality, and P_inval (${quboResult.parameters.invalidPenalty}) > P_card (${quboResult.parameters.cardinalityPenalty}).
+  Exhaustive Search checks all 2^N states independently to verify whether Simulated Annealing reached the exact global minimum.`}
+            </pre>
+          </div>
+        )}
       </div>
 
       {/* Top Comparison Summary Cards */}
@@ -104,7 +145,7 @@ export const AlgorithmComparison: React.FC<AlgorithmComparisonProps> = ({
         <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold uppercase tracking-wider text-zinc-500">
-              Exhaustive Search Check
+              Exhaustive Search Verification
             </span>
             <StatusBadge variant={quboResult.saMatchesExhaustive ? 'success' : 'warning'}>
               {quboResult.saMatchesExhaustive ? 'SA = Exact' : 'SA ≠ Exact'}
@@ -114,7 +155,7 @@ export const AlgorithmComparison: React.FC<AlgorithmComparisonProps> = ({
             {comparison.exhaustiveSelectedId || 'No Reliable Repair'}
           </div>
           <p className="mt-1 text-xs text-zinc-500 tabular-nums">
-            {quboResult.exhaustiveSearch.statesEvaluated} states checked ({comparison.exhaustiveTimeMs} ms)
+            {quboResult.exhaustiveSearch.statesEvaluated} states verified ({comparison.exhaustiveTimeMs} ms)
           </p>
         </div>
       </div>
@@ -159,7 +200,7 @@ export const AlgorithmComparison: React.FC<AlgorithmComparisonProps> = ({
 
         <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
           <h3 className="text-sm font-semibold text-zinc-900">
-            Simulated Annealing Energy Convergence
+            Simulated Annealing Energy Convergence (Measured Trace)
           </h3>
           <p className="mt-0.5 text-xs text-zinc-500">
             Objective energy E(x) over cooling schedule (T₀={quboResult.parameters.initialTemperature}, α={quboResult.parameters.coolingRate}).
@@ -194,13 +235,13 @@ export const AlgorithmComparison: React.FC<AlgorithmComparisonProps> = ({
         </div>
       </div>
 
-      {/* Weighted-Score Ranking Table */}
+      {/* Side-by-Side Breakdown Table */}
       <div className="rounded-xl border border-[#e5e2dc] bg-white p-5 shadow-xs">
         <h3 className="text-sm font-semibold text-zinc-900">
           Weighted-Score & QUBO Side-by-Side Breakdown
         </h3>
         <p className="mt-1 text-xs text-zinc-500">
-          Weights: Syntax={weightedRanking.weights.syntax.toFixed(2)}, AST={weightedRanking.weights.ast.toFixed(2)}, Static={weightedRanking.weights.staticAnalysis.toFixed(2)}, Tests={weightedRanking.weights.tests.toFixed(2)}. Invalid candidates are gated so they can never outrank valid ones.
+          Weights: Syntax={weightedRanking.weights.syntax.toFixed(2)}, AST={weightedRanking.weights.ast.toFixed(2)}, Static={weightedRanking.weights.staticAnalysis.toFixed(2)}, Tests={weightedRanking.weights.tests.toFixed(2)}.
         </p>
 
         <div className="mt-4 overflow-x-auto">

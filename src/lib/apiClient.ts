@@ -3,6 +3,7 @@ import type {
   BugAnalysisResult,
   LLMProviderId,
   ProviderMetadata,
+  ProviderTestResult,
   RawCandidatePatch,
   RepairSession,
 } from '../types';
@@ -149,6 +150,34 @@ export async function clearAllNeonSessions(): Promise<void> {
   }
 }
 
+export async function testProviderConnection(params: {
+  provider: LLMProviderId;
+  userApiKey?: string;
+  customBaseUrl?: string;
+}): Promise<ProviderTestResult> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (params.userApiKey?.trim()) {
+    headers['x-provider-api-key'] = params.userApiKey.trim();
+  }
+  const res = await fetch('/api/providers', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      provider: params.provider,
+      customBaseUrl: params.customBaseUrl,
+    }),
+  });
+  if (!res.ok) {
+    return {
+      ok: false,
+      status: 'connection_failed',
+      mode: 'server',
+      message: `Connection test returned HTTP ${res.status}.`,
+    };
+  }
+  return (await res.json()) as ProviderTestResult;
+}
+
 export async function requestCandidatePatches(params: {
   sourceCode: string;
   errorMessage?: string;
@@ -159,6 +188,7 @@ export async function requestCandidatePatches(params: {
   candidateCount?: number;
   userApiKey?: string;
   customBaseUrl?: string;
+  signal?: AbortSignal;
 }): Promise<RepairApiResponse> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -167,31 +197,40 @@ export async function requestCandidatePatches(params: {
     headers['x-provider-api-key'] = params.userApiKey.trim();
   }
 
-  const res = await fetch('/api/repair', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      sourceCode: params.sourceCode,
-      errorMessage: params.errorMessage,
-      testCases: params.testCases,
-      provider: params.provider,
-      model: params.model,
-      candidateCount: params.candidateCount ?? 5,
-      customBaseUrl: params.customBaseUrl,
-      bugContext: {
-        syntaxErrors: params.bugAnalysis.syntaxErrors.map((e) => ({
-          line: e.line,
-          column: e.column,
-          message: e.message,
-        })),
-        functions: params.bugAnalysis.functions.map((f) => f.name),
-        classes: params.bugAnalysis.classes.map((c) => c.name),
-        imports: params.bugAnalysis.imports,
-        likelyLocation: params.bugAnalysis.likelyLocation,
-        summary: params.bugAnalysis.summary,
-      },
-    }),
-  });
+  let res: Response;
+  try {
+    res = await fetch('/api/repair', {
+      method: 'POST',
+      headers,
+      signal: params.signal,
+      body: JSON.stringify({
+        sourceCode: params.sourceCode,
+        errorMessage: params.errorMessage,
+        testCases: params.testCases,
+        provider: params.provider,
+        model: params.model,
+        candidateCount: params.candidateCount ?? 5,
+        customBaseUrl: params.customBaseUrl,
+        bugContext: {
+          syntaxErrors: params.bugAnalysis.syntaxErrors.map((e) => ({
+            line: e.line,
+            column: e.column,
+            message: e.message,
+          })),
+          functions: params.bugAnalysis.functions.map((f) => f.name),
+          classes: params.bugAnalysis.classes.map((c) => c.name),
+          imports: params.bugAnalysis.imports,
+          likelyLocation: params.bugAnalysis.likelyLocation,
+          summary: params.bugAnalysis.summary,
+        },
+      }),
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new ApiClientError('Repair cancelled by user.', 499, 'CANCELLED');
+    }
+    throw err;
+  }
 
   const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
